@@ -1,0 +1,80 @@
+# Chạy lab: docker compose run --rm --build lab
+#
+# Không service nào mở cổng ra máy: API của Toxiproxy không có xác thực,
+# và lab chạy bên trong mạng Compose nên không cần.
+name: chaoslab
+
+x-app: &app
+  build: .
+  environment: &env
+    DATABASE_URL: postgres://lab:lab@db:5432/lab
+
+x-healthcheck: &healthcheck
+  test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+  interval: 1s
+  timeout: 2s
+  retries: 30
+
+services:
+  db:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: lab
+      POSTGRES_DB: lab
+    healthcheck:
+      <<: *healthcheck
+      # -h để không nhầm với server tạm mà image dùng lúc khởi tạo, vốn chỉ nghe qua socket
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "lab"]
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    depends_on:
+      db: { condition: service_healthy }
+
+  fakepay:
+    <<: *app
+    command: ["fakepay"]
+    healthcheck: *healthcheck
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Nằm giữa order và fakepay. Mọi lỗi mạng của lab được tiêm ở đây.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    command: ["-host=0.0.0.0", "-config=/proxies.json"]
+    configs:
+      - source: proxies
+        target: /proxies.json
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/toxiproxy-cli", "list"]
+
+  order:
+    <<: *app
+    command: ["order"]
+    environment:
+      <<: *env
+      PAYMENT_URL: http://toxiproxy:8666/charges
+    healthcheck: *healthcheck
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      fakepay: { condition: service_healthy }
+      toxiproxy: { condition: service_healthy }
+
+  lab:
+    <<: *app
+    command: ["run", "double-charge"]
+    environment:
+      <<: *env
+      ORDER_URL: http://order:8080/orders
+      TOXIPROXY_URL: http://toxiproxy:8474
+    profiles: [lab] # chỉ chạy khi được gọi tên, không chạy theo "up"
+    depends_on:
+      order: { condition: service_healthy }
+
+configs:
+  proxies:
+    content: |
+      [{"name": "order_to_fakepay", "listen": "0.0.0.0:8666", "upstream": "fakepay:8080"}]

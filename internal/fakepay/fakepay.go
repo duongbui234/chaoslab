@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"chaoslab/internal/run"
 	"chaoslab/internal/runlog"
 )
 
@@ -18,20 +19,22 @@ type Charge struct {
 
 // Ledger là sổ ghi các lần trừ tiền.
 type Ledger interface {
-	// Record ghi một lần trừ tiền. Nếu key khác rỗng và đã có trong sổ
+	// Record ghi một lần trừ tiền. Nếu key khác rỗng và đã có trong sổ của lần chạy này
 	// thì không ghi gì và trả về created = false.
-	Record(ctx context.Context, key string, c Charge) (created bool, err error)
+	Record(ctx context.Context, runID, key string, c Charge) (created bool, err error)
 }
 
 type Server struct {
 	Ledger Ledger
 	Log    runlog.Log
-
-	Idempotent    bool          // công tắc pattern: có tôn trọng Idempotency-Key không
-	ResponseDelay time.Duration // lỗi được tiêm: trừ tiền xong mới trả lời trễ
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	cfg, err := run.FromHeader(r.Header)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	var c Charge
 	if err := json.NewDecoder(r.Body).Decode(&c); err != nil || c.OrderID == "" || c.Amount <= 0 {
 		http.Error(w, "cần order_id và amount > 0", http.StatusBadRequest)
@@ -43,16 +46,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 
-	created, err := s.charge(ctx, r.Header.Get("Idempotency-Key"), c)
+	created, err := s.charge(ctx, cfg, r.Header.Get("Idempotency-Key"), c)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// Tiền đã đi rồi. Từ đây chỉ còn câu trả lời là chậm.
-	select {
-	case <-time.After(s.ResponseDelay):
-	case <-r.Context().Done(): // client đã bỏ đi, chờ thêm cũng vô ích
 		return
 	}
 	if created {
@@ -60,14 +56,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) charge(ctx context.Context, key string, c Charge) (created bool, err error) {
-	if err := s.log(ctx, c, runlog.RequestReceived); err != nil {
+func (s Server) charge(ctx context.Context, cfg run.Config, key string, c Charge) (created bool, err error) {
+	if err := s.log(ctx, cfg, c, runlog.RequestReceived); err != nil {
 		return false, err
 	}
-	if !s.Idempotent {
+	if !cfg.Idempotent {
 		key = ""
 	}
-	created, err = s.Ledger.Record(ctx, key, c)
+	created, err = s.Ledger.Record(ctx, cfg.ID, key, c)
 	if err != nil {
 		return false, err
 	}
@@ -75,9 +71,9 @@ func (s *Server) charge(ctx context.Context, key string, c Charge) (created bool
 	if created {
 		kind = runlog.ChargeCreated
 	}
-	return created, s.log(ctx, c, kind)
+	return created, s.log(ctx, cfg, c, kind)
 }
 
-func (s *Server) log(ctx context.Context, c Charge, kind string) error {
-	return s.Log.Append(ctx, runlog.Event{Service: "fakepay", OrderID: c.OrderID, Kind: kind})
+func (s Server) log(ctx context.Context, cfg run.Config, c Charge, kind string) error {
+	return s.Log.Append(ctx, runlog.Event{RunID: cfg.ID, Service: "fakepay", OrderID: c.OrderID, Kind: kind})
 }

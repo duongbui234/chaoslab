@@ -2,6 +2,7 @@ package chaoslab
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -10,12 +11,13 @@ import (
 
 	"chaoslab/internal/fakepay"
 	"chaoslab/internal/order"
+	"chaoslab/internal/run"
 	"chaoslab/internal/runlog"
 )
 
 // Bài test ngày 1, giờ chạy trên code thật của order và fakepay. Sổ và nhật ký nằm trong
 // bộ nhớ và đồng hồ là giả, nên nó không cần Docker và xong gần như tức thì.
-// Bản chạy trên PostgreSQL ở internal/scenario.
+// Bản chạy trên PostgreSQL và Toxiproxy ở internal/scenario.
 
 type memory struct {
 	mu       sync.Mutex
@@ -24,7 +26,7 @@ type memory struct {
 	requests int
 }
 
-func (m *memory) Record(_ context.Context, key string, _ fakepay.Charge) (bool, error) {
+func (m *memory) Record(_ context.Context, _, key string, _ fakepay.Charge) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if key != "" && m.keys[key] {
@@ -58,11 +60,12 @@ func TestDoubleCharge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { // đồng hồ giả, không phải chờ thật
 				m := &memory{keys: map[string]bool{}}
-				srv := httptest.NewTestServer(t, &fakepay.Server{
-					Ledger: m, Log: m, Idempotent: tc.idempotent, ResponseDelay: tc.delay,
-				})
+				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					fakepay.Server{Ledger: m, Log: m}.ServeHTTP(w, r)
+					time.Sleep(tc.delay) // tiền đã trừ; trả lời chỉ được gửi đi khi hàm này kết thúc
+				}))
 				pay := order.Payment{URL: srv.URL, HTTP: srv.Client(), Timeout: 2 * time.Second, Attempts: 3, Log: m}
-				err := pay.Charge(t.Context(), order.Order{ID: "o-1", Amount: 250_000})
+				err := pay.Charge(t.Context(), run.Config{ID: "r-1", Idempotent: tc.idempotent}, order.Order{ID: "o-1", Amount: 250_000})
 				synctest.Sleep(time.Minute) // đợi mọi request kết thúc rồi mới đếm
 
 				if (err == nil) != (tc.delay == 0) {

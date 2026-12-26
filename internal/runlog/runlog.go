@@ -1,4 +1,4 @@
-// Package runlog là nhật ký sự kiện của một lần chạy lab.
+// Package runlog là nhật ký sự kiện của các lần chạy lab.
 //
 // Append phải ghi xong mới trả về, và sự kiện "bắt đầu" phải được ghi TRƯỚC khi làm việc:
 // nếu tiến trình chết giữa chừng, dòng đó vẫn còn lại làm bằng chứng.
@@ -15,6 +15,8 @@ import (
 
 // Các loại sự kiện.
 const (
+	FaultInjected = "fault.injected"
+
 	OrderCreated        = "order.created"
 	OrderPaid           = "order.paid"
 	OrderPaymentUnknown = "order.payment_unknown"
@@ -31,10 +33,11 @@ const (
 
 type Event struct {
 	Seq     int64
+	RunID   string
 	At      time.Time
 	Service string
-	OrderID string
-	Attempt int // 0 nếu sự kiện không thuộc lần thử nào
+	OrderID string // rỗng nếu là sự kiện của cả lần chạy
+	Attempt int    // 0 nếu sự kiện không thuộc lần thử nào
 	Kind    string
 }
 
@@ -42,25 +45,24 @@ type Log interface {
 	Append(ctx context.Context, e Event) error
 }
 
-// Postgres ghi sự kiện của một lần chạy vào bảng run_events.
+// Postgres ghi sự kiện vào bảng run_events. Seq và At do database gán.
 type Postgres struct {
-	Pool  *pgxpool.Pool
-	RunID string
+	Pool *pgxpool.Pool
 }
 
 func (l Postgres) Append(ctx context.Context, e Event) error {
 	_, err := l.Pool.Exec(ctx, `
 		INSERT INTO run_events (run_id, service, order_id, attempt, kind)
-		VALUES ($1, $2, $3, NULLIF($4, 0), $5)`,
-		l.RunID, e.Service, e.OrderID, e.Attempt, e.Kind)
+		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, 0), $5)`,
+		e.RunID, e.Service, e.OrderID, e.Attempt, e.Kind)
 	return err
 }
 
-// List trả về mọi sự kiện của lần chạy, theo thứ tự ghi.
-func (l Postgres) List(ctx context.Context) ([]Event, error) {
+// List trả về mọi sự kiện của một lần chạy, theo thứ tự ghi.
+func (l Postgres) List(ctx context.Context, runID string) ([]Event, error) {
 	rows, err := l.Pool.Query(ctx, `
-		SELECT seq, at, service, order_id, coalesce(attempt, 0), kind
-		FROM run_events WHERE run_id = $1 ORDER BY seq`, l.RunID)
+		SELECT seq, run_id, at, service, coalesce(order_id, ''), coalesce(attempt, 0), kind
+		FROM run_events WHERE run_id = $1 ORDER BY seq`, runID)
 	if err != nil {
 		return nil, err
 	}

@@ -30,7 +30,7 @@ CREATE TABLE run_events (
     run_id   text        NOT NULL,
     at       timestamptz NOT NULL DEFAULT clock_timestamp(),
     service  text        NOT NULL,
-    order_id text        NOT NULL,
+    order_id text, -- NULL nếu là sự kiện của cả lần chạy
     attempt  int,
     kind     text        NOT NULL
 );
