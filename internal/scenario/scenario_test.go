@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +119,31 @@ func TestDoubleCharge(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Nhiều người đợi hơn số kết nối trong pool: vẫn phải lần lượt từng người và không đứng im.
+func TestExclusive(t *testing.T) {
+	needsPostgres(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var running atomic.Int32
+	var wg sync.WaitGroup
+	for range pool.Config().MaxConns + 5 {
+		wg.Go(func() {
+			err := Exclusive(ctx, pool, func() error {
+				if n := running.Add(1); n != 1 {
+					t.Errorf("%d lần chạy cùng lúc", n)
+				}
+				defer running.Add(-1)
+				_, err := pool.Exec(ctx, `SELECT pg_sleep(0.005)`)
+				return err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // Mười request cùng key đến cùng lúc: chỉ một được trừ tiền, chín request kia

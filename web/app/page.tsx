@@ -1,0 +1,16 @@
+import Lab from "./lab";
+
+export default function Page() {
+  return (
+    <main>
+      <header className="intro">
+        <h1>Khách bấm mua một lần. Khách bị trừ tiền mấy lần?</h1>
+        <p>
+          Lab này chạy một hệ thống đặt hàng thật trong Docker, gây ra đúng một lỗi, rồi mở sổ của cổng thanh toán ra
+          đếm.
+        </p>
+      </header>
+      <Lab />
+    </main>
+  );
+}

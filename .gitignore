@@ -7,3 +7,13 @@
 .env
 .env.*
 !.env.example
+
+# Giao diện
+node_modules/
+/web/.next/
+/web/out/
+/web/next-env.d.ts
+/web/test-results/
+*.tsbuildinfo
+# next dev tự sinh
+/web/AGENTS.md

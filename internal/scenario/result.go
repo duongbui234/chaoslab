@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"text/tabwriter"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"chaoslab/internal/runlog"
@@ -13,14 +15,22 @@ import (
 
 // Result là bằng chứng đọc từ database sau khi hệ thống đã lắng xuống.
 type Result struct {
-	Case        Case
-	RunID       string
-	Requests    int   // số request fakepay nhận được: cho biết lỗi có thật sự xảy ra không
-	Charges     int   // số lần khách bị trừ tiền
-	Charged     int64 // tổng số tiền đã trừ
-	Amount      int64 // số tiền đáng lẽ phải trừ
-	OrderStatus string
-	Events      []runlog.Event
+	Case        Case           `json:"case"`
+	RunID       string         `json:"runId"`
+	Requests    int            `json:"requests"` // số request fakepay nhận được: cho biết lỗi có thật sự xảy ra không
+	Charges     int            `json:"charges"`  // số lần khách bị trừ tiền
+	Charged     int64          `json:"charged"`  // tổng số tiền đã trừ
+	Amount      int64          `json:"amount"`   // số tiền đáng lẽ phải trừ
+	OrderStatus string         `json:"orderStatus"`
+	Ledger      []LedgerRow    `json:"ledger"`
+	Events      []runlog.Event `json:"events"`
+}
+
+// LedgerRow là một dòng trong sổ của fakepay. Key rỗng khi idempotency tắt.
+type LedgerRow struct {
+	At     time.Time `json:"at"`
+	Amount int64     `json:"amount"`
+	Key    string    `json:"key"`
 }
 
 // OK cho biết sổ sách có đúng không: không trừ quá một lần, và đơn đã "paid" thì phải có tiền.
@@ -49,13 +59,24 @@ func check(ctx context.Context, pool *pgxpool.Pool, c Case, runID string) (Resul
 	r := Result{Case: c, RunID: runID}
 	err := pool.QueryRow(ctx, `
 		SELECT o.amount, o.status,
-		       (SELECT count(*) FROM ledger l WHERE l.run_id = o.run_id AND l.order_id = o.id),
-		       (SELECT coalesce(sum(l.amount), 0)::bigint FROM ledger l WHERE l.run_id = o.run_id AND l.order_id = o.id),
 		       (SELECT count(*) FROM run_events e WHERE e.run_id = o.run_id AND e.order_id = o.id AND e.kind = $2)
 		FROM orders o WHERE o.run_id = $1`, runID, runlog.RequestReceived).
-		Scan(&r.Amount, &r.OrderStatus, &r.Charges, &r.Charged, &r.Requests)
+		Scan(&r.Amount, &r.OrderStatus, &r.Requests)
 	if err != nil {
 		return r, err
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT created_at, amount, coalesce(idempotency_key, '')
+		FROM ledger WHERE run_id = $1 ORDER BY id`, runID)
+	if err != nil {
+		return r, err
+	}
+	if r.Ledger, err = pgx.CollectRows(rows, pgx.RowToStructByPos[LedgerRow]); err != nil {
+		return r, err
+	}
+	for _, row := range r.Ledger {
+		r.Charges++
+		r.Charged += row.Amount
 	}
 	r.Events, err = runlog.Postgres{Pool: pool}.List(ctx, runID)
 	return r, err

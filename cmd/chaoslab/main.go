@@ -21,11 +21,13 @@ import (
 	"chaoslab/internal/order"
 	"chaoslab/internal/runlog"
 	"chaoslab/internal/scenario"
+	"chaoslab/internal/web"
 )
 
 const usage = `cách dùng: chaoslab <lệnh>
 
-  run double-charge   chạy lab trừ tiền nhiều lần
+  web                 giao diện web của lab
+  run double-charge   chạy lab trừ tiền nhiều lần trong terminal
   migrate             tạo bảng trong database
   order, fakepay      chạy một service`
 
@@ -46,6 +48,7 @@ func command(ctx context.Context, name string) error {
 		"migrate":           {db.Migrate, nil},
 		"order":             {serveOrder, []string{"PAYMENT_URL"}},
 		"fakepay":           {serveFakepay, nil},
+		"web":               {serveWeb, []string{"ORDER_URL", "TOXIPROXY_URL", "WEB_DIR"}},
 		"run double-charge": {runDoubleCharge, []string{"ORDER_URL", "TOXIPROXY_URL"}},
 	}
 	c, ok := commands[name]
@@ -101,38 +104,45 @@ func serve(ctx context.Context, pattern string, h http.Handler) error {
 	return <-stopped
 }
 
-func runDoubleCharge(ctx context.Context, pool *pgxpool.Pool) error {
-	// Lỗi được tiêm lên proxy dùng chung, nên hai lần chạy cùng lúc sẽ làm hỏng kết quả của nhau.
-	// Khóa tự nhả khi kết nối đóng, kể cả lúc tiến trình bị giết.
-	lock, err := pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	var ok bool
-	if err := lock.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('chaoslab'))`).Scan(&ok); err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("đang có một lần chạy lab khác, đợi nó xong rồi thử lại")
-	}
-
-	env := scenario.Env{
+func newEnv(pool *pgxpool.Pool) scenario.Env {
+	return scenario.Env{
 		Pool:      pool,
 		OrderURL:  os.Getenv("ORDER_URL"),
 		Toxiproxy: toxiproxy.NewClient(os.Getenv("TOXIPROXY_URL")),
 	}
+}
+
+func serveWeb(ctx context.Context, pool *pgxpool.Pool) error {
+	env := newEnv(pool)
+	run := func(ctx context.Context, c scenario.Case) (res scenario.Result, err error) {
+		err = scenario.Exclusive(ctx, pool, func() error {
+			res, err = scenario.DoubleCharge(ctx, env, c)
+			return err
+		})
+		return res, err
+	}
+	return serve(ctx, "/", web.New(os.DirFS(os.Getenv("WEB_DIR")), run))
+}
+
+func runDoubleCharge(ctx context.Context, pool *pgxpool.Pool) error {
+	env := newEnv(pool)
 	fmt.Println("Khách đặt đúng một đơn 250.000đ. Cổng thanh toán trừ tiền ngay nhưng trả lời trễ.")
 	fmt.Println()
 	var results []scenario.Result
 	var broken error
-	for _, c := range scenario.DoubleChargeCases {
-		r, err := scenario.DoubleCharge(ctx, env, c)
-		if err != nil {
-			return fmt.Errorf("ca %q: %w", c.Name, err)
+	err := scenario.Exclusive(ctx, pool, func() error {
+		for _, c := range scenario.DoubleChargeCases {
+			r, err := scenario.DoubleCharge(ctx, env, c)
+			if err != nil {
+				return fmt.Errorf("ca %q: %w", c.Name, err)
+			}
+			results = append(results, r)
+			broken = errors.Join(broken, r.AsExpected())
 		}
-		results = append(results, r)
-		broken = errors.Join(broken, r.AsExpected())
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if err := scenario.WriteReport(os.Stdout, results); err != nil {
 		return err
