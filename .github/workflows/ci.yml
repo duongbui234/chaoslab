@@ -41,3 +41,11 @@ jobs:
         working-directory: web
       - if: failure()
         run: docker compose logs
+
+  # Máy sạch thứ hai, chip ARM như MacBook đời mới: chỉ cần Docker là phải chạy được.
+  lab-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose run --rm --build lab

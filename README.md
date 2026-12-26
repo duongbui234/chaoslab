@@ -1,12 +1,20 @@
 # ChaosLab
 
-Một lab gây lỗi có chủ đích trên hệ thống đặt hàng, rồi kiểm tra sổ sách xem khách có bị trừ tiền sai không.
+Giết payment worker ngay sau khi nó gọi cổng thanh toán. Khách có bị trừ tiền hai lần không? ChaosLab chạy một hệ thống đặt hàng thật, gây ra đúng lỗi đó, rồi mở sổ sách ra kiểm tra.
 
-> ChaosLab là tên tạm.
+**[Xem thử trên trình duyệt](https://duongbui234.github.io/chaoslab/)**, không cần cài gì. Đó là bản phát lại các lần chạy thật; muốn tự tay giết tiến trình thì chạy lab bằng Docker ở bên dưới.
 
-**[Xem thử ngay trên trình duyệt](https://duongbui234.github.io/chaoslab/)**, không cần cài gì. Đó là bản phát lại các lần chạy thật; muốn tự tay giết tiến trình thì chạy lab bằng Docker ở bên dưới.
+Hoặc xem [video 3 phút](https://github.com/duongbui234/chaoslab/releases/latest/download/chaoslab-demo.mp4) quay từ hệ thống đang chạy.
 
 ![Đoán một lần, chạy lab và thấy khách bị trừ tiền ba lần; bật idempotency thì chỉ còn một lần](docs/lab.gif)
+
+| Lab | Lỗi | Bài học |
+|---|---|---|
+| 1 | Cổng thanh toán trừ tiền xong nhưng trả lời quá trễ | Hết giờ chờ không có nghĩa là thất bại. Thử lại mà không có idempotency key là trừ tiền nhiều lần |
+| 2 | Worker chết sau khi trừ tiền, trước khi commit | Inbox không cứu được, vì tiền nằm ngoài transaction. Key phải gửi tới chính cổng thanh toán |
+| 3 | Order chết sau khi lưu đơn, trước khi gửi message | Không có outbox thì đơn kẹt mãi. Có outbox thì đổi "có lúc mất" lấy "có lúc trùng" |
+
+Đọc thêm: bài viết [Worker chết sau khi trừ tiền: vì sao inbox không cứu được khách](docs/worker-chet-sau-khi-tru-tien.md), lý do của các quyết định trong [docs/adr](docs/adr), và [kịch bản demo](docs/demo.md) để trình bày trực tiếp.
 
 ## Chạy lab
 
@@ -142,28 +150,16 @@ Test Go chạy đúng ba lab ở trên. Toxiproxy và NATS được nhúng trong
 
 ## Giới hạn đã biết
 
+Đây là một lab để học và kiểm thử, không phải mẫu để đem chạy thật:
+
+- Cổng thanh toán là đồ giả. Nó chưa từ chối khi cùng một key đi với số tiền khác.
+- Tiến trình chết ở đúng những chỗ chọn trước. Lab cho thấy lỗi đã biết, không tìm ra lỗi chưa biết như Jepsen.
+- Thời gian đo được không phải benchmark: mỗi lần chạy chỉ có một đơn hàng, và mọi bước đều ghi nhật ký đồng bộ.
+- PostgreSQL và NATS đều chỉ có một node, và mọi service dùng chung một database.
 - Chỉ chạy được một relay và một worker. Dòng đã gửi trong outbox chưa được dọn.
-- Message thất bại quá 5 lần sẽ nằm im trong stream; chưa có dead letter queue.
-- Mọi service dùng chung một database. Cổng thanh toán thật có database riêng; sẽ tách khi có lab làm hỏng database.
-- Thử lại ngay lập tức, chưa có backoff và jitter.
-- Fakepay chưa từ chối khi cùng một key được dùng lại với số tiền khác.
-- Chưa có đối soát cho đơn `payment_unknown`.
 
-## Bước tiếp theo
+Những thứ còn thiếu: đối soát cho đơn `payment_unknown`, dead letter queue cho message thất bại quá 5 lần, backoff và jitter khi thử lại, lab về circuit breaker.
 
-- [x] Chạy lab trên PostgreSQL
-- [x] Docker Compose và một lệnh chạy lab
-- [x] Trang web: đoán kết quả, chạy, xem timeline, bật pattern, so sánh
-- [x] Lab worker bị giết giữa chừng
-- [x] Lab outbox: đơn kẹt mãi vì mất message
-- [x] Trace OpenTelemetry, xem bằng Jaeger
-- [ ] Lab retry storm và circuit breaker
-- [x] Trang tĩnh phát lại các lần chạy đã ghi, để xem không cần Docker
+## Giấy phép
 
-## Không làm trong 12 tuần đầu
-
-- Scenario builder kéo thả
-- Kafka
-- Đăng nhập, tài khoản người dùng
-- Kubernetes
-- Triển khai lên cloud
+[MIT](LICENSE)
