@@ -42,16 +42,11 @@ func New(files fs.FS, jaegerURL string, run RunFunc) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		out := struct {
-			scenario.Result
-			OK       bool   `json:"ok"`
-			TraceURL string `json:"traceUrl,omitempty"`
-		}{Result: res, OK: res.OK()}
 		if res.TraceID != "" && jaegerURL != "" {
-			out.TraceURL = jaegerURL + "/trace/" + res.TraceID
+			res.TraceURL = jaegerURL + "/trace/" + res.TraceID
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(out)
+		json.NewEncoder(w).Encode(res)
 	})
 	// Lab chỉ nghe ở localhost, nhưng trang web khác mở trong cùng trình duyệt vẫn gửi POST tới được.
 	return http.NewCrossOriginProtection().Handler(mux)

@@ -39,6 +39,10 @@ nav a:hover { color: var(--ink); }
 nav a[aria-current] { color: var(--ink); font-weight: 600; border-color: var(--ink); }
 .next { margin: 1.5rem 0 0; }
 
+.notice { max-width: 84rem; margin: 1rem auto 0; padding: 0 clamp(1rem, 4vw, 3rem); font-size: 0.9375rem; }
+.notice p { max-width: none; margin: 0; padding: 0.7rem 1rem; background: var(--wait-soft); border-radius: 4px; }
+.steps img { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
+
 .intro { margin-bottom: clamp(2rem, 3.5vw, 2.75rem); }
 .intro p { margin: 1.1rem 0 0; font-size: 1.1875rem; }
 

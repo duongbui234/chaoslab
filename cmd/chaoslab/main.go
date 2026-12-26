@@ -5,6 +5,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -34,6 +35,7 @@ const usage = `cách dùng: chaoslab <lệnh>
   web                 giao diện web của lab
   run                 chạy mọi lab trong terminal
   run <lab>           chạy một lab: double-charge, worker-crash, lost-message
+  record              chạy mọi lab, in kết quả dạng JSON cho trang phát lại
   migrate             tạo bảng trong database
   order, relay,
   worker, fakepay     chạy một service`
@@ -69,6 +71,7 @@ func command(ctx context.Context, args []string) error {
 		"worker":  {runWorker, []string{"PAYMENT_URL", "NATS_URL"}},
 		"fakepay": {serveFakepay, nil},
 		"web":     {serveWeb, []string{"ORDER_URL", "TOXIPROXY_URL", "WEB_DIR"}},
+		"record":  {record, []string{"ORDER_URL", "TOXIPROXY_URL"}},
 		"run": {func(ctx context.Context, pool *pgxpool.Pool) error { return runLabs(ctx, pool, labs) },
 			[]string{"ORDER_URL", "TOXIPROXY_URL"}},
 	}
@@ -205,33 +208,57 @@ func serveWeb(ctx context.Context, pool *pgxpool.Pool) error {
 	return serve(ctx, "/", web.New(os.DirFS(os.Getenv("WEB_DIR")), os.Getenv("JAEGER_UI_URL"), run), nil)
 }
 
-func runLabs(ctx context.Context, pool *pgxpool.Pool, labs []scenario.Lab) error {
+// runLab chạy mọi ca của một lab. broken khác nil nghĩa là chạy được nhưng ra kết quả khác
+// với điều lab hứa.
+func runLab(ctx context.Context, pool *pgxpool.Pool, lab scenario.Lab) (results []scenario.Result, broken, err error) {
 	env := newEnv(pool)
-	var broken error
+	err = scenario.Exclusive(ctx, pool, func() error {
+		for _, c := range lab.Cases {
+			r, err := scenario.Run(ctx, env, lab, c)
+			if err != nil {
+				return fmt.Errorf("lab %s, ca %q: %w", lab.ID, c.Name, err)
+			}
+			results = append(results, r)
+			broken = errors.Join(broken, r.AsExpected())
+		}
+		return nil
+	})
+	return results, broken, err
+}
+
+func runLabs(ctx context.Context, pool *pgxpool.Pool, labs []scenario.Lab) error {
+	var allBroken error
 	for _, lab := range labs {
 		fmt.Printf("%s\n%s\n\n", lab.Title, lab.Intro)
-		var results []scenario.Result
-		err := scenario.Exclusive(ctx, pool, func() error {
-			for _, c := range lab.Cases {
-				r, err := scenario.Run(ctx, env, lab, c)
-				if err != nil {
-					return fmt.Errorf("lab %s, ca %q: %w", lab.ID, c.Name, err)
-				}
-				results = append(results, r)
-				broken = errors.Join(broken, r.AsExpected())
-			}
-			return nil
-		})
+		results, broken, err := runLab(ctx, pool, lab)
 		if err != nil {
 			return err
 		}
+		allBroken = errors.Join(allBroken, broken)
 		if err := scenario.WriteReport(os.Stdout, results); err != nil {
 			return err
 		}
 		fmt.Println()
 	}
-	if broken != nil {
-		return fmt.Errorf("Lab không cho ra kết quả như dự kiến:\n%w", broken)
+	if allBroken != nil {
+		return fmt.Errorf("Lab không cho ra kết quả như dự kiến:\n%w", allBroken)
 	}
 	return nil
+}
+
+// record chỉ in ra khi mọi ca đều đúng như dự kiến: thà không có bản ghi còn hơn đăng
+// lên một bản ghi dạy sai.
+func record(ctx context.Context, pool *pgxpool.Pool) error {
+	rec := scenario.Recording{RecordedAt: time.Now().UTC(), Runs: map[string]map[string]scenario.Result{}}
+	for _, lab := range scenario.Labs {
+		results, broken, err := runLab(ctx, pool, lab)
+		if err := errors.Join(err, broken); err != nil {
+			return err
+		}
+		rec.Runs[lab.ID] = map[string]scenario.Result{}
+		for _, r := range results {
+			rec.Runs[lab.ID][r.Case.ID] = r
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(rec)
 }

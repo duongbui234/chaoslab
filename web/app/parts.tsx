@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { money, type Run } from "./run";
+import { money, recorded, type Run } from "./run";
 import type { LabState } from "./use-lab";
 
 // Prediction là câu hỏi đoán trước khi chạy. Câu trả lời đúng được tính từ kết quả thật.
@@ -38,7 +38,7 @@ export function Trial({ lab, id, action, skippable, prediction }: {
       </fieldset>
       <div className="actions">
         <button className="primary" disabled={(guess === undefined && !ran) || lab.locked} onClick={() => lab.start(id)}>
-          {lab.busy === id ? "Đang chạy…" : ran ? "Chạy lại" : action}
+          {lab.busy === id ? "Đang chạy…" : !ran ? action : recorded ? "Xem lại" : "Chạy lại"}
         </button>
         {skippable && guess === undefined && !ran && (
           <button className="plain" disabled={lab.locked} onClick={() => lab.start(id)}>Chạy luôn, không đoán</button>
