@@ -45,5 +45,16 @@ test("lab 2 đi tới cuối và thấy ảnh trace", async ({ page }) => {
   await page.getByText("Trace trong Jaeger có thấy worker chết không?").click();
   const image = page.getByRole("img", { name: /Trace trong Jaeger/ });
   await expect(image).toBeVisible();
-  expect(await image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+  await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0); // qua mạng thì ảnh tới chậm
+});
+
+test("mất mạng lúc tải bản ghi thì bấm lại là được", async ({ page }) => {
+  let online = false;
+  await page.route("**/runs.json", (route) => (online ? route.continue() : route.abort()));
+  await page.goto("./");
+  await page.getByRole("button", { name: "Chạy luôn, không đoán" }).click();
+  await expect(page.getByText("Không tải được bản ghi. Kiểm tra mạng rồi bấm lại.")).toBeVisible();
+  online = true;
+  await firstRun(page, "Khách bị trừ 3 lần, tổng 750.000đ.");
+  await expect(page.getByText("Không tải được bản ghi")).toHaveCount(0);
 });

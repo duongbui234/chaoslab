@@ -34,10 +34,15 @@ type Recording = { recordedAt: string; runs: Record<string, Record<string, Run>>
 let recording: Promise<Recording> | undefined;
 
 export function loadRecording(): Promise<Recording> {
-  recording ??= fetch(`${basePath}/runs.json`).then((res) => {
-    if (!res.ok) throw new Error(`Không tải được bản ghi (${res.status}). Tải lại trang để thử lại.`);
-    return res.json();
-  });
+  recording ??= fetch(`${basePath}/runs.json`)
+    .then((res) => {
+      if (!res.ok) throw new Error(String(res.status));
+      return res.json();
+    })
+    .catch(() => {
+      recording = undefined; // đừng nhớ lỗi, để lần bấm sau được thử lại
+      throw new Error("Không tải được bản ghi. Kiểm tra mạng rồi bấm lại.");
+    });
   return recording;
 }
 
