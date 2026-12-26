@@ -50,7 +50,7 @@ export default function Topology({ nodes, links }: Pick<View, "nodes" | "links">
     <div className="topology" data-count={nodes.length} role="img" aria-label={nodes.map((n) => n.name).join(" nối tới ")}>
       <States value={nodes}>
         <ReactFlow
-          key={vertical ? "doc" : "ngang"} // đổi chiều thì canh khung lại từ đầu
+          key={`${vertical} ${chain}`} // đổi chiều hay thêm bớt ô thì canh khung lại từ đầu
           nodes={flowNodes}
           edges={edges}
           nodeTypes={nodeTypes}

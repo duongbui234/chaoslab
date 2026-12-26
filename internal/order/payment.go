@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"chaoslab/internal/run"
 	"chaoslab/internal/runlog"
 )
@@ -30,7 +32,7 @@ type Payment struct {
 func NewPayment(url string, log runlog.Log) Payment {
 	return Payment{
 		URL:      url,
-		HTTP:     &http.Client{Transport: &http.Transport{}},
+		HTTP:     &http.Client{Transport: otelhttp.NewTransport(&http.Transport{})},
 		Timeout:  300 * time.Millisecond,
 		Attempts: 3,
 		Log:      log,

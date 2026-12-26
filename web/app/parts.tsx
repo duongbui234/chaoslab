@@ -2,19 +2,37 @@ import { useState } from "react";
 import { money, type Run } from "./run";
 import type { LabState } from "./use-lab";
 
+// Prediction là câu hỏi đoán trước khi chạy. Câu trả lời đúng được tính từ kết quả thật.
+export type Prediction = {
+  question: string;
+  options: string[];
+  answer: (run: Run) => number; // vị trí của lựa chọn đúng trong options
+  outcome: (run: Run) => string;
+};
+
+const howManyCharges: Prediction = {
+  question: "Bạn đoán khách bị trừ tiền mấy lần?",
+  options: ["0", "1", "2", "3"],
+  answer: (run) => run.charges,
+  outcome: (run) => `Khách bị trừ ${run.charges} lần, tổng ${money(run.charged)}.`,
+};
+
 // Một lượt thử: đoán, chạy, xem kết quả. Kết quả chỉ hiện khi đã phát lại xong để không lộ đáp án.
-export function Trial({ lab, id, action, skippable }: { lab: LabState; id: string; action: string; skippable?: boolean }) {
+export function Trial({ lab, id, action, skippable, prediction }: {
+  lab: LabState; id: string; action: string; skippable?: boolean; prediction?: Prediction;
+}) {
+  const { question, options, answer, outcome } = prediction ?? howManyCharges;
   const ran = lab.runs[id] !== undefined;
   const guess: number | undefined = lab.guesses[id];
   const run = lab.seen(id);
   return (
     <>
-      <fieldset className="guess" disabled={ran}>
-        <legend>Bạn đoán khách bị trừ tiền mấy lần?</legend>
-        {[0, 1, 2, 3].map((n) => (
-          <label key={n}>
+      <fieldset className={prediction ? "causes" : "guess"} disabled={ran}>
+        <legend>{question}</legend>
+        {options.map((option, n) => (
+          <label key={option}>
             <input type="radio" name={`guess-${id}`} checked={guess === n} onChange={() => lab.guess(id, n)} />
-            <span>{n}</span>
+            <span>{option}</span>
           </label>
         ))}
       </fieldset>
@@ -29,8 +47,10 @@ export function Trial({ lab, id, action, skippable }: { lab: LabState; id: strin
       <div aria-live="polite">
         {run && (
           <p className="outcome" data-ok={run.ok}>
-            <strong>Khách bị trừ {run.charges} lần, tổng {money(run.charged)}.</strong>
-            {guess !== undefined && (guess === run.charges ? " Bạn đoán đúng." : ` Bạn đoán ${guess} lần.`)}
+            <strong>{outcome(run)}</strong>
+            {guess !== undefined && (
+              guess === answer(run) ? " Bạn đoán đúng." : prediction ? " Bạn đoán chưa đúng." : ` Bạn đoán ${guess} lần.`
+            )}
           </p>
         )}
       </div>

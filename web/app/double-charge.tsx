@@ -46,7 +46,7 @@ function view(run: Run | undefined, now: number): View {
 }
 
 export default function DoubleCharge() {
-  const lab = useLab("double-charge", 5);
+  const lab = useLab("double-charge");
   const [answered, setAnswered] = useState(false);
   const off = lab.seen("off");
   const on = lab.seen("on");

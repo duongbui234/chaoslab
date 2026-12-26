@@ -14,8 +14,8 @@ import (
 func TestRuns(t *testing.T) {
 	files := fstest.MapFS{"index.html": {Data: []byte("trang chủ")}}
 	// Trả về đúng kết quả mong đợi của từng ca, trừ ca "on": giả vờ idempotency bị hỏng.
-	h := New(files, func(_ context.Context, _ scenario.Lab, c scenario.Case) (scenario.Result, error) {
-		res := scenario.Result{Case: c, Requests: c.Want.Requests, Charges: c.Want.Charges, OrderStatus: c.Want.OrderStatus}
+	h := New(files, "http://jaeger", func(_ context.Context, _ scenario.Lab, c scenario.Case) (scenario.Result, error) {
+		res := scenario.Result{Case: c, Requests: c.Want.Requests, Charges: c.Want.Charges, OrderStatus: c.Want.OrderStatus, TraceID: "abc"}
 		if c.ID == "on" {
 			res.Charges = 3
 		}
@@ -29,6 +29,7 @@ func TestRuns(t *testing.T) {
 		{"trang chủ", "GET", "/", "", "", 200, "trang chủ"},
 		{"chạy một ca", "POST", "/api/runs", `{"lab":"double-charge","case":"off"}`, "same-origin", 200, `"charges":3`},
 		{"bộ kiểm tra báo sai", "POST", "/api/runs", `{"lab":"double-charge","case":"off"}`, "same-origin", 200, `"ok":false`},
+		{"có link tới trace", "POST", "/api/runs", `{"lab":"double-charge","case":"off"}`, "same-origin", 200, `"traceUrl":"http://jaeger/trace/abc"`},
 		{"lab hỏng thì báo lỗi", "POST", "/api/runs", `{"lab":"double-charge","case":"on"}`, "same-origin", 500, "charges = 3"},
 		{"ca không tồn tại", "POST", "/api/runs", `{"lab":"double-charge","case":"x"}`, "same-origin", 400, "không có ca"},
 		{"lab không tồn tại", "POST", "/api/runs", `{"lab":"x","case":"off"}`, "same-origin", 400, "không có ca"},

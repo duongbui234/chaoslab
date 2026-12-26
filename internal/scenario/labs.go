@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"slices"
+	"time"
 
 	"chaoslab/internal/order"
 	"chaoslab/internal/run"
@@ -17,6 +18,10 @@ type Lab struct {
 
 	path    string                    // đường dẫn đặt hàng trên order service
 	settled func([]runlog.Event) bool // hệ thống đã làm xong việc của lần chạy này chưa
+
+	// giveUp khác 0 nghĩa là có ca mà đơn hàng kẹt lại và không bao giờ xong. Không thể chờ
+	// tới lúc nó xong, nên im lặng lâu chừng này thì coi như không còn ai làm gì nữa.
+	giveUp time.Duration
 }
 
 // Case là một lần chạy: có lỗi gì, pattern nào bật, và kết quả phải thấy.
@@ -26,6 +31,7 @@ type Case struct {
 	LateResponse bool           `json:"lateResponse"`
 	Crash        run.CrashPoint `json:"crash"`
 	Inbox        bool           `json:"inbox"`
+	Outbox       bool           `json:"outbox"`
 	Idempotent   bool           `json:"idempotent"`
 	Want         Want           `json:"-"`
 }
@@ -63,13 +69,11 @@ var Labs = []Lab{
 		},
 	},
 	{
-		ID:    "worker-crash",
-		Title: "LAB 2: WORKER BỊ GIẾT GIỮA CHỪNG",
-		Intro: "Worker lấy đơn từ hàng đợi, trừ tiền, rồi chết trước khi kịp báo đã xong.",
-		path:  "/queued-orders",
-		settled: func(events []runlog.Event) bool {
-			return count(events, runlog.MessageAcked) > 0
-		},
+		ID:      "worker-crash",
+		Title:   "LAB 2: WORKER BỊ GIẾT GIỮA CHỪNG",
+		Intro:   "Worker lấy đơn từ hàng đợi, trừ tiền, rồi chết trước khi kịp báo đã xong.",
+		path:    "/queued-orders",
+		settled: queueDrained,
 		Cases: []Case{
 			{
 				ID: "control", Name: "đối chứng: worker không chết",
@@ -98,6 +102,46 @@ var Labs = []Lab{
 			},
 		},
 	},
+	{
+		ID:      "lost-message",
+		Title:   "LAB 3: ĐƠN HÀNG BỊ BỎ QUÊN",
+		Intro:   "Order lưu đơn xong thì chết, chưa kịp gửi message cho worker.",
+		path:    "/queued-orders",
+		settled: queueDrained,
+		giveUp:  3 * time.Second, // lâu hơn ackWait, để không nhầm với lúc NATS đang chờ ack
+		Cases: []Case{
+			{
+				ID: "control", Name: "đối chứng: không ai chết",
+				Want: Want{Requests: 1, Charges: 1, OrderStatus: order.StatusPaid},
+			},
+			{
+				ID: "off", Name: "order chết, không outbox", Crash: run.CrashBeforePublish,
+				Want: Want{Crashes: 1, OrderStatus: order.StatusPending},
+			},
+			{
+				ID: "on", Name: "order chết, có outbox", Crash: run.CrashBeforePublish, Outbox: true,
+				Want: Want{Requests: 1, Crashes: 1, Charges: 1, OrderStatus: order.StatusPaid},
+			},
+			// Outbox không làm mất message nữa, nhưng có thể gửi trùng.
+			{
+				ID: "relay", Name: "relay chết, chỉ outbox", Crash: run.CrashAfterPublish, Outbox: true,
+				Want: Want{Requests: 2, Crashes: 1, Charges: 2, OrderStatus: order.StatusPaid},
+			},
+			{
+				ID: "relay-inbox", Name: "relay chết, outbox và inbox", Crash: run.CrashAfterPublish, Outbox: true, Inbox: true,
+				Want: Want{Requests: 1, Crashes: 1, Charges: 1, OrderStatus: order.StatusPaid},
+			},
+		},
+	},
+}
+
+// queueDrained: mọi message đã gửi đều được ack, outbox không còn gì chờ gửi, và tiến trình
+// nào chết cũng đã sống lại (nó có thể còn việc dở phải làm tiếp).
+func queueDrained(events []runlog.Event) bool {
+	published := count(events, runlog.MessagePublished)
+	return published > 0 && count(events, runlog.MessageAcked) == published &&
+		count(events, runlog.OutboxSent) == count(events, runlog.OutboxSaved) &&
+		count(events, runlog.ProcessStarted) == count(events, runlog.ProcessCrashed)
 }
 
 func Find(id string) (Lab, bool) {

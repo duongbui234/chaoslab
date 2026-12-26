@@ -18,13 +18,14 @@ type Result struct {
 	Case        Case           `json:"case"`
 	RunID       string         `json:"runId"`
 	Requests    int            `json:"requests"` // số request fakepay nhận được
-	Crashes     int            `json:"crashes"`  // số lần worker bị giết
+	Crashes     int            `json:"crashes"`  // số tiến trình bị giết
 	Charges     int            `json:"charges"`  // số lần khách bị trừ tiền
 	Charged     int64          `json:"charged"`  // tổng số tiền đã trừ
 	Amount      int64          `json:"amount"`   // số tiền đáng lẽ phải trừ
 	OrderStatus string         `json:"orderStatus"`
 	Ledger      []LedgerRow    `json:"ledger"`
 	Events      []runlog.Event `json:"events"`
+	TraceID     string         `json:"traceId,omitempty"` // rỗng nếu không bật tracing
 }
 
 // LedgerRow là một dòng trong sổ của fakepay. Key rỗng khi idempotency tắt.
@@ -34,9 +35,10 @@ type LedgerRow struct {
 	Key    string    `json:"key"`
 }
 
-// OK cho biết sổ sách có đúng không: không trừ quá một lần, và đơn đã "paid" thì phải có tiền.
+// OK cho biết sổ sách có đúng không: không trừ quá một lần, đơn đã "paid" thì phải có tiền,
+// và không đơn nào còn nằm ở "pending" khi hệ thống đã lắng xuống.
 func (r Result) OK() bool {
-	return r.Charges <= 1 && (r.OrderStatus != "paid" || r.Charges == 1)
+	return r.Charges <= 1 && (r.OrderStatus != "paid" || r.Charges == 1) && r.OrderStatus != "pending"
 }
 
 // AsExpected báo lỗi khi lab không cho ra kết quả mà nó hứa. Khác với OK: ca idempotency tắt
@@ -79,7 +81,7 @@ func check(ctx context.Context, pool *pgxpool.Pool, c Case, runID string) (Resul
 	}
 	r.Events, err = runlog.Postgres{Pool: pool}.List(ctx, runID)
 	r.Requests = count(r.Events, runlog.RequestReceived)
-	r.Crashes = count(r.Events, runlog.WorkerCrashed)
+	r.Crashes = count(r.Events, runlog.ProcessCrashed)
 	return r, err
 }
 

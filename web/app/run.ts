@@ -3,7 +3,7 @@
 export type RunEvent = { seq: number; at: string; service: string; kind: string; attempt?: number };
 
 export type Run = {
-  case: { id: string; lateResponse: boolean };
+  case: { id: string; lateResponse: boolean; outbox: boolean };
   requests: number;
   charges: number;
   charged: number;
@@ -12,6 +12,7 @@ export type Run = {
   ok: boolean;
   ledger: { at: string; amount: number; key: string }[];
   events: RunEvent[];
+  traceUrl?: string;
 };
 
 // Thời gian luôn tính bằng ms từ sự kiện đầu tiên của lần chạy.

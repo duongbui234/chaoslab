@@ -20,6 +20,7 @@ export default function Bench({ lab, view, names, tail }: { lab: LabState; view:
             <button className="plain" onClick={() => (playing ? lab.finish(shown) : lab.replay(shown))}>
               {playing ? "Tới cuối" : "Phát lại"}
             </button>
+            {run.traceUrl && !playing && <>{" "}<a href={run.traceUrl} target="_blank" rel="noreferrer">Xem trace</a></>}
           </p>
         )}
       </div>
@@ -65,6 +66,7 @@ function Ledger({ run, now }: { run: Run; now: number }) {
         <tr><th scope="col">Lúc</th><th scope="col">Số tiền</th><th scope="col">Idempotency key</th></tr>
       </thead>
       <tbody>
+        {run.ledger.length === 0 && <tr><td colSpan={3}>Không có dòng nào</td></tr>}
         {run.ledger.map((row, i) => (
           // Giữ chỗ cho dòng chưa tới lượt để khung không nhảy khi đang phát
           <tr key={i} data-hidden={msOf(run, row.at) > now}>

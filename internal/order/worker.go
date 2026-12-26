@@ -4,16 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 
 	"chaoslab/internal/run"
 	"chaoslab/internal/runlog"
@@ -43,9 +45,6 @@ func (w Worker) Run(ctx context.Context, js jetstream.JetStream) error {
 		MaxDeliver: maxDeliver,
 	})
 	if err != nil {
-		return err
-	}
-	if err := w.reportRestart(ctx); err != nil {
 		return err
 	}
 	for ctx.Err() == nil {
@@ -79,8 +78,9 @@ func (w Worker) deliver(ctx context.Context, msg jetstream.Msg) error {
 	ctx, cancel := context.WithTimeout(ctx, ackWait*3/4) // phải xong trước khi NATS giao lại
 	defer cancel()
 
+	header := http.Header(msg.Headers())
 	var o Order
-	cfg, err := run.FromHeader(http.Header(msg.Headers()))
+	cfg, err := run.FromHeader(header)
 	if err == nil {
 		err = json.Unmarshal(msg.Data(), &o)
 	}
@@ -91,8 +91,14 @@ func (w Worker) deliver(ctx context.Context, msg jetstream.Msg) error {
 	if err != nil {
 		return err
 	}
-	d := delivery{cfg: cfg, order: o, id: msg.Headers().Get(jetstream.MsgIDHeader), attempt: int(meta.NumDelivered)}
+	d := delivery{cfg: cfg, order: o, id: header.Get(messageIDHeader), attempt: int(meta.NumDelivered)}
+
+	// Nếu tiến trình bị giết trong handle, span này không bao giờ được gửi đi.
+	ctx, span := tracer.Start(otel.GetTextMapPropagator().Extract(ctx, propagation.HeaderCarrier(header)), "process "+subject,
+		trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attribute.Int("chaoslab.delivery.attempt", d.attempt)))
+	defer span.End()
 	if err := w.handle(ctx, d); err != nil {
+		span.RecordError(err)
 		return err
 	}
 	if err := msg.DoubleAck(ctx); err != nil { // chờ NATS xác nhận đã nhận được ack
@@ -105,7 +111,7 @@ func (w Worker) deliver(ctx context.Context, msg jetstream.Msg) error {
 type delivery struct {
 	cfg     run.Config
 	order   Order
-	id      string // không đổi qua các lần giao lại
+	id      string // không đổi, dù NATS giao lại hay relay gửi lại
 	attempt int    // 1 là lần giao đầu tiên
 }
 
@@ -129,7 +135,7 @@ func (w Worker) handle(ctx context.Context, d delivery) error {
 	if err := w.Payment.Send(ctx, d.cfg, d.order); err != nil {
 		return err
 	}
-	if err := w.crashIf(ctx, d, run.CrashAfterCharge); err != nil {
+	if err := crashIf(ctx, w.Log, d.cfg, run.CrashAfterCharge, d.event("")); err != nil {
 		return err
 	}
 
@@ -151,35 +157,13 @@ func (w Worker) handle(ctx context.Context, d delivery) error {
 	if err := w.log(ctx, d, runlog.OrderPaid); err != nil {
 		return err
 	}
-	return w.crashIf(ctx, d, run.CrashAfterCommit)
+	return crashIf(ctx, w.Log, d.cfg, run.CrashAfterCommit, d.event(""))
 }
 
-// crashIf giết chính tiến trình này nếu lần chạy yêu cầu chết ở đây. os.Exit không chạy
-// defer, không commit, không ack, nên NATS và PostgreSQL thấy y hệt một worker bị kill.
-// Chỉ chết ở lần giao đầu, nếu không worker sẽ chết lặp mãi trên cùng một message.
-func (w Worker) crashIf(ctx context.Context, d delivery, point run.CrashPoint) error {
-	if d.cfg.Crash != point || d.attempt > 1 {
-		return nil
-	}
-	if err := w.log(ctx, d, runlog.WorkerCrashed); err != nil { // ghi trước, vì lát nữa không còn ai để ghi
-		return fmt.Errorf("không ghi được sự kiện trước khi chết: %w", err)
-	}
-	os.Exit(137)
-	return nil
-}
-
-// reportRestart ghi vào nhật ký của những lần chạy đã giết worker rằng worker vừa sống lại.
-// Giả định chỉ có một worker; nếu có nhiều, một worker khác khởi động sẽ bị ghi nhầm.
-func (w Worker) reportRestart(ctx context.Context) error {
-	_, err := w.Pool.Exec(ctx, `
-		INSERT INTO run_events (run_id, service, kind)
-		SELECT run_id, 'worker', $2 FROM run_events crashed
-		WHERE kind = $1 AND NOT EXISTS (
-			SELECT 1 FROM run_events e WHERE e.run_id = crashed.run_id AND e.kind = $2)`,
-		runlog.WorkerCrashed, runlog.WorkerStarted)
-	return err
+func (d delivery) event(kind string) runlog.Event {
+	return runlog.Event{RunID: d.cfg.ID, Service: "worker", OrderID: d.order.ID, Attempt: d.attempt, Kind: kind}
 }
 
 func (w Worker) log(ctx context.Context, d delivery, kind string) error {
-	return w.Log.Append(ctx, runlog.Event{RunID: d.cfg.ID, Service: "worker", OrderID: d.order.ID, Attempt: d.attempt, Kind: kind})
+	return w.Log.Append(ctx, d.event(kind))
 }
