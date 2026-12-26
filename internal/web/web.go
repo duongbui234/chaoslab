@@ -4,6 +4,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"slices"
@@ -12,25 +13,27 @@ import (
 )
 
 // RunFunc chạy một ca và trả về bằng chứng.
-type RunFunc func(context.Context, scenario.Case) (scenario.Result, error)
+type RunFunc func(context.Context, scenario.Lab, scenario.Case) (scenario.Result, error)
 
 func New(files fs.FS, run RunFunc) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("POST /api/runs", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
+			Lab  string `json:"lab"`
 			Case string `json:"case"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "body không phải JSON hợp lệ", http.StatusBadRequest)
 			return
 		}
-		i := slices.IndexFunc(scenario.DoubleChargeCases, func(c scenario.Case) bool { return c.ID == body.Case })
+		lab, _ := scenario.Find(body.Lab)
+		i := slices.IndexFunc(lab.Cases, func(c scenario.Case) bool { return c.ID == body.Case })
 		if i < 0 {
-			http.Error(w, "không có ca nào tên "+body.Case, http.StatusBadRequest)
+			http.Error(w, fmt.Sprintf("không có ca %q trong lab %q", body.Case, body.Lab), http.StatusBadRequest)
 			return
 		}
-		res, err := run(r.Context(), scenario.DoubleChargeCases[i])
+		res, err := run(r.Context(), lab, lab.Cases[i])
 		if err == nil {
 			err = res.AsExpected() // lab hỏng thì nói là hỏng, đừng dạy sai
 		}

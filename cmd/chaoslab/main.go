@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	toxiproxy "github.com/Shopify/toxiproxy/v2/client"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 
 	"chaoslab/internal/db"
 	"chaoslab/internal/fakepay"
@@ -27,31 +27,46 @@ import (
 const usage = `cách dùng: chaoslab <lệnh>
 
   web                 giao diện web của lab
-  run double-charge   chạy lab trừ tiền nhiều lần trong terminal
+  run                 chạy mọi lab trong terminal
+  run <lab>           chạy một lab: double-charge, worker-crash
   migrate             tạo bảng trong database
-  order, fakepay      chạy một service`
+  order, worker,
+  fakepay             chạy một service`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := command(ctx, strings.Join(os.Args[1:], " ")); err != nil {
+	if err := command(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func command(ctx context.Context, name string) error {
+func command(ctx context.Context, args []string) error {
+	labs := scenario.Labs
+	if len(args) == 2 && args[0] == "run" {
+		lab, ok := scenario.Find(args[1])
+		if !ok {
+			return fmt.Errorf("không có lab nào tên %s", args[1])
+		}
+		labs, args = []scenario.Lab{lab}, args[:1]
+	}
+	if len(args) != 1 {
+		return errors.New(usage)
+	}
 	commands := map[string]struct {
 		run func(context.Context, *pgxpool.Pool) error
 		env []string
 	}{
-		"migrate":           {db.Migrate, nil},
-		"order":             {serveOrder, []string{"PAYMENT_URL"}},
-		"fakepay":           {serveFakepay, nil},
-		"web":               {serveWeb, []string{"ORDER_URL", "TOXIPROXY_URL", "WEB_DIR"}},
-		"run double-charge": {runDoubleCharge, []string{"ORDER_URL", "TOXIPROXY_URL"}},
+		"migrate": {db.Migrate, nil},
+		"order":   {serveOrder, []string{"PAYMENT_URL", "NATS_URL"}},
+		"worker":  {runWorker, []string{"PAYMENT_URL", "NATS_URL"}},
+		"fakepay": {serveFakepay, nil},
+		"web":     {serveWeb, []string{"ORDER_URL", "TOXIPROXY_URL", "WEB_DIR"}},
+		"run": {func(ctx context.Context, pool *pgxpool.Pool) error { return runLabs(ctx, pool, labs) },
+			[]string{"ORDER_URL", "TOXIPROXY_URL"}},
 	}
-	c, ok := commands[name]
+	c, ok := commands[args[0]]
 	if !ok {
 		return errors.New(usage)
 	}
@@ -72,10 +87,32 @@ func command(ctx context.Context, name string) error {
 }
 
 func serveOrder(ctx context.Context, pool *pgxpool.Pool) error {
+	nc, err := nats.Connect(os.Getenv("NATS_URL"))
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	queue, err := order.OpenQueue(ctx, nc)
+	if err != nil {
+		return err
+	}
 	log := runlog.Postgres{Pool: pool}
-	return serve(ctx, "POST /orders", order.Service{
-		Pool: pool, Log: log, Payment: order.NewPayment(os.Getenv("PAYMENT_URL"), log),
-	})
+	return serve(ctx, "/", order.Service{
+		Pool: pool, Log: log, Queue: queue, Payment: order.NewPayment(os.Getenv("PAYMENT_URL"), log),
+	}.Handler())
+}
+
+func runWorker(ctx context.Context, pool *pgxpool.Pool) error {
+	nc, err := nats.Connect(os.Getenv("NATS_URL"))
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	queue, err := order.OpenQueue(ctx, nc)
+	if err != nil {
+		return err
+	}
+	return order.NewWorker(pool, os.Getenv("PAYMENT_URL")).Run(ctx, queue)
 }
 
 func serveFakepay(ctx context.Context, pool *pgxpool.Pool) error {
@@ -114,9 +151,9 @@ func newEnv(pool *pgxpool.Pool) scenario.Env {
 
 func serveWeb(ctx context.Context, pool *pgxpool.Pool) error {
 	env := newEnv(pool)
-	run := func(ctx context.Context, c scenario.Case) (res scenario.Result, err error) {
+	run := func(ctx context.Context, lab scenario.Lab, c scenario.Case) (res scenario.Result, err error) {
 		err = scenario.Exclusive(ctx, pool, func() error {
-			res, err = scenario.DoubleCharge(ctx, env, c)
+			res, err = scenario.Run(ctx, env, lab, c)
 			return err
 		})
 		return res, err
@@ -124,31 +161,33 @@ func serveWeb(ctx context.Context, pool *pgxpool.Pool) error {
 	return serve(ctx, "/", web.New(os.DirFS(os.Getenv("WEB_DIR")), run))
 }
 
-func runDoubleCharge(ctx context.Context, pool *pgxpool.Pool) error {
+func runLabs(ctx context.Context, pool *pgxpool.Pool, labs []scenario.Lab) error {
 	env := newEnv(pool)
-	fmt.Println("Khách đặt đúng một đơn 250.000đ. Cổng thanh toán trừ tiền ngay nhưng trả lời trễ.")
-	fmt.Println()
-	var results []scenario.Result
 	var broken error
-	err := scenario.Exclusive(ctx, pool, func() error {
-		for _, c := range scenario.DoubleChargeCases {
-			r, err := scenario.DoubleCharge(ctx, env, c)
-			if err != nil {
-				return fmt.Errorf("ca %q: %w", c.Name, err)
+	for _, lab := range labs {
+		fmt.Printf("%s\n%s\n\n", lab.Title, lab.Intro)
+		var results []scenario.Result
+		err := scenario.Exclusive(ctx, pool, func() error {
+			for _, c := range lab.Cases {
+				r, err := scenario.Run(ctx, env, lab, c)
+				if err != nil {
+					return fmt.Errorf("lab %s, ca %q: %w", lab.ID, c.Name, err)
+				}
+				results = append(results, r)
+				broken = errors.Join(broken, r.AsExpected())
 			}
-			results = append(results, r)
-			broken = errors.Join(broken, r.AsExpected())
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if err := scenario.WriteReport(os.Stdout, results); err != nil {
-		return err
+		if err := scenario.WriteReport(os.Stdout, results); err != nil {
+			return err
+		}
+		fmt.Println()
 	}
 	if broken != nil {
-		return fmt.Errorf("\nLab không cho ra kết quả như dự kiến:\n%w", broken)
+		return fmt.Errorf("Lab không cho ra kết quả như dự kiến:\n%w", broken)
 	}
 	return nil
 }

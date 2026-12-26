@@ -1,4 +1,4 @@
-import Lab from "./lab";
+import DoubleCharge from "./double-charge";
 
 export default function Page() {
   return (
@@ -10,7 +10,7 @@ export default function Page() {
           đếm.
         </p>
       </header>
-      <Lab />
+      <DoubleCharge />
     </main>
   );
 }

@@ -26,6 +26,13 @@ const (
 	AttemptTimedOut  = "attempt.timed_out"
 	AttemptFailed    = "attempt.failed"
 
+	MessagePublished = "message.published"
+	MessageReceived  = "message.received"
+	MessageSkipped   = "message.skipped" // inbox cho biết đã xử lý rồi
+	MessageAcked     = "message.acked"
+	WorkerCrashed    = "worker.crashed"
+	WorkerStarted    = "worker.started"
+
 	RequestReceived = "request.received"
 	ChargeCreated   = "charge.created"
 	ChargeReplayed  = "charge.replayed" // key đã dùng: trả lại kết quả cũ, không trừ tiền

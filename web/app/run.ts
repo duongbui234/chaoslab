@@ -1,11 +1,9 @@
 // Kiểu dữ liệu của /api/runs và các phép tính thuần trên đó.
 
-export type CaseId = "control" | "off" | "on";
-
 export type RunEvent = { seq: number; at: string; service: string; kind: string; attempt?: number };
 
 export type Run = {
-  case: { id: CaseId; lateResponse: boolean; idempotent: boolean };
+  case: { id: string; lateResponse: boolean };
   requests: number;
   charges: number;
   charged: number;
@@ -16,41 +14,53 @@ export type Run = {
   events: RunEvent[];
 };
 
-export type Attempt = { n: number; start: number; end: number; outcome: string };
-export type Handled = { ms: number; charged: boolean }; // một request mà fakepay đã xử lý
-
-export type Story = { attempts: Attempt[]; handled: Handled[]; end: number };
-
+// Thời gian luôn tính bằng ms từ sự kiện đầu tiên của lần chạy.
 export const msOf = (run: Run, at: string) => Date.parse(at) - Date.parse(run.events[0].at);
+export const lengthOf = (run: Run) => msOf(run, run.events.at(-1)!.at);
 
-// story gom các sự kiện rời rạc thành những gì cần vẽ. Thời gian tính bằng ms từ sự kiện đầu tiên.
-export function story(run: Run): Story {
-  const time = (e: RunEvent) => msOf(run, e.at);
-  const attempts = run.events
-    .filter((e) => e.kind === "attempt.started")
-    .map((started) => {
-      const ended = run.events.find((e) => e.attempt === started.attempt && e.seq > started.seq)!;
-      return { n: started.attempt!, start: time(started), end: time(ended), outcome: ended.kind };
-    });
-  const handled = run.events
-    .filter((e) => e.kind.startsWith("charge."))
-    .map((e) => ({ ms: time(e), charged: e.kind === "charge.created" }));
-  return { attempts, handled, end: time(run.events.at(-1)!) };
-}
+// eventsUntil trả về các sự kiện đã xảy ra tới thời điểm now, kèm mốc ms.
+export const eventsUntil = (run: Run | undefined, now: number) =>
+  (run?.events ?? []).map((e) => ({ ...e, ms: msOf(run!, e.at) })).filter((e) => e.ms <= now);
 
 export const money = (dong: number) => `${dong.toLocaleString("vi-VN")}đ`;
 
-export async function startRun(id: CaseId): Promise<Run> {
+export async function startRun(lab: string, id: string): Promise<Run> {
   let res: Response;
   try {
     res = await fetch("/api/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ case: id }),
+      body: JSON.stringify({ lab, case: id }),
     });
   } catch {
     throw new Error("Không gọi được lab. Kiểm tra các container bằng “docker compose ps” rồi chạy lại.");
   }
   if (!res.ok) throw new Error(`Lab không chạy được: ${(await res.text()).trim()}`);
   return res.json();
+}
+
+// View là những gì khung bên phải cần vẽ tại một thời điểm. Mỗi lab tự dịch sự kiện của mình sang View.
+export type Tone = "" | "wait" | "bad" | "good";
+export type View = {
+  nodes: { id: string; name: string; text: string; tone: Tone }[]; // một chuỗi, nối từ trái sang phải
+  links: { label?: string; active: boolean }[]; // links[i] nối nodes[i] với nodes[i + 1]
+  lanes: { name: string; bars?: Bar[]; marks?: Mark[] }[];
+};
+export type Bar = { from: number; to: number; look: "work" | "timeout" | "dead" | "waiting" | "held"; label?: string };
+export type Mark = { at: number; label: string; charged: boolean };
+
+type TimedEvent = RunEvent & { ms: number };
+
+// Fakepay giống nhau ở mọi lab.
+export function fakepayView(events: TimedEvent[]) {
+  const marks = events
+    .filter((e) => e.kind.startsWith("charge."))
+    .map((e) => ({ at: e.ms, charged: e.kind === "charge.created", label: e.kind === "charge.created" ? "trừ tiền" : "bỏ qua" }));
+  const charges = marks.filter((m) => m.charged).length;
+  const tone: Tone = charges > 1 ? "bad" : charges === 1 ? "good" : "";
+  return {
+    node: { id: "fakepay", name: "Fakepay", text: charges ? `đã trừ tiền ${charges} lần` : "chưa trừ tiền", tone },
+    lane: { name: "Fakepay ghi sổ", marks },
+    label: marks.length ? `${marks.length} request` : undefined,
+  };
 }

@@ -1,53 +1,34 @@
-import type { Run, Story } from "./run";
+import type { View } from "./run";
 
-// Timeline của một đơn hàng, vẽ tới thời điểm "now" (ms).
-export default function Timeline({ run, story, now }: { run: Run; story: Story; now: number }) {
-  const span = Math.max(story.end * 1.06, 66); // chừa lề phải; ca không lỗi chỉ dài vài ms
-  const left = (ms: number) => `${(ms / span) * 100}%`;
-  const width = (from: number, to: number) => `${((Math.min(to, now, span) - from) / span) * 100}%`;
-  const step = span > 200 ? 300 : 20;
-  const ticks = Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => i * step);
-  const handled = story.handled.filter((h) => h.ms <= now);
+// Vẽ các làn tới thời điểm now. tail là phần chừa bên phải để nhãn của mốc cuối không tràn ra ngoài.
+export default function Timeline({ lanes, end, now, tail }: { lanes: View["lanes"]; end: number; now: number; tail: number }) {
+  const span = Math.max(end * tail, 66); // ca không lỗi chỉ dài vài ms
+  const percent = (ms: number) => `${(ms / span) * 100}%`;
+  const step = span > 1500 ? 500 : span > 200 ? 300 : 20;
+  const ticks = Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => i * step).filter((t) => t < span * 0.95); // mốc sát mép sẽ tràn chữ ra ngoài
 
   return (
     <div className="timeline">
-      <div className="lane">
-        <h4>Order chờ</h4>
-        <div className="track">
-          {story.attempts.filter((a) => a.start <= now).map((a) => (
-            <div key={a.n} className="attempt" data-outcome={a.end <= now ? a.outcome : "waiting"}
-              style={{ left: left(a.start), width: width(a.start, a.end) }}>
-              <span>{a.end > now ? `lần ${a.n}` : a.outcome === "attempt.timed_out" ? "hết giờ" : "xong"}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-      <div className="lane">
-        <h4>Fakepay ghi sổ</h4>
-        <div className="track">
-          {handled.map((h) => (
-            <div key={h.ms} className="charge" data-charged={h.charged} style={{ left: left(h.ms) }}>
-              {h.charged ? "trừ tiền" : "bỏ qua"}
-            </div>
-          ))}
-        </div>
-      </div>
-      {run.case.lateResponse && (
-        <div className="lane">
-          <h4>Trả lời bị giữ</h4>
-          <div className="track held">
-            {handled.map((h) => (
-              <div key={h.ms} style={{ left: left(h.ms), width: width(h.ms, span) }} />
+      {lanes.map((lane) => (
+        <div className="lane" key={lane.name}>
+          <h4>{lane.name}</h4>
+          <div className="track">
+            {lane.bars?.filter((b) => b.from <= now).map((b, i) => (
+              <div key={i} className="bar" data-look={b.look}
+                style={{ left: percent(b.from), width: percent(Math.min(b.to, now, span) - b.from) }}>
+                {b.label && <span>{b.label}</span>}
+              </div>
+            ))}
+            {lane.marks?.filter((m) => m.at <= now).map((m) => (
+              <div key={m.at} className="mark" data-charged={m.charged} style={{ left: percent(m.at) }}>{m.label}</div>
             ))}
           </div>
         </div>
-      )}
+      ))}
       <div className="lane axis" aria-hidden="true">
         <h4 />
         <div className="track">
-          {ticks.map((t) => (
-            <span key={t} style={{ left: left(t) }}>{t} ms</span>
-          ))}
+          {ticks.map((t) => <span key={t} style={{ left: percent(t) }}>{t} ms</span>)}
         </div>
       </div>
     </div>

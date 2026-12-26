@@ -17,7 +17,8 @@ import (
 type Result struct {
 	Case        Case           `json:"case"`
 	RunID       string         `json:"runId"`
-	Requests    int            `json:"requests"` // số request fakepay nhận được: cho biết lỗi có thật sự xảy ra không
+	Requests    int            `json:"requests"` // số request fakepay nhận được
+	Crashes     int            `json:"crashes"`  // số lần worker bị giết
 	Charges     int            `json:"charges"`  // số lần khách bị trừ tiền
 	Charged     int64          `json:"charged"`  // tổng số tiền đã trừ
 	Amount      int64          `json:"amount"`   // số tiền đáng lẽ phải trừ
@@ -42,9 +43,10 @@ func (r Result) OK() bool {
 // phải ra sổ sách sai, và nếu một ngày nó tự nhiên đúng thì chính lab đang hỏng.
 func (r Result) AsExpected() error {
 	want := r.Case.Want
-	// Kiểm tra số request trước: "chỉ trừ một lần" cũng đúng khi lỗi chưa hề xảy ra.
-	if r.Requests != want.Requests {
-		return fmt.Errorf("ca %q: lỗi không xảy ra như dự kiến: requests = %d, muốn %d", r.Case.Name, r.Requests, want.Requests)
+	// Kiểm tra lỗi trước: "chỉ trừ một lần" cũng đúng khi lỗi chưa hề xảy ra.
+	if r.Requests != want.Requests || r.Crashes != want.Crashes {
+		return fmt.Errorf("ca %q: lỗi không xảy ra như dự kiến: requests = %d, crashes = %d; muốn %d, %d",
+			r.Case.Name, r.Requests, r.Crashes, want.Requests, want.Crashes)
 	}
 	if r.Charges != want.Charges || r.OrderStatus != want.OrderStatus {
 		return fmt.Errorf("ca %q: charges = %d, status = %s; muốn %d, %s",
@@ -57,11 +59,8 @@ func (r Result) AsExpected() error {
 // nếu dùng lại code đó thì lỗi trong service cũng thành lỗi trong bộ kiểm tra.
 func check(ctx context.Context, pool *pgxpool.Pool, c Case, runID string) (Result, error) {
 	r := Result{Case: c, RunID: runID}
-	err := pool.QueryRow(ctx, `
-		SELECT o.amount, o.status,
-		       (SELECT count(*) FROM run_events e WHERE e.run_id = o.run_id AND e.order_id = o.id AND e.kind = $2)
-		FROM orders o WHERE o.run_id = $1`, runID, runlog.RequestReceived).
-		Scan(&r.Amount, &r.OrderStatus, &r.Requests)
+	err := pool.QueryRow(ctx, `SELECT amount, status FROM orders WHERE run_id = $1`, runID).
+		Scan(&r.Amount, &r.OrderStatus)
 	if err != nil {
 		return r, err
 	}
@@ -79,6 +78,8 @@ func check(ctx context.Context, pool *pgxpool.Pool, c Case, runID string) (Resul
 		r.Charged += row.Amount
 	}
 	r.Events, err = runlog.Postgres{Pool: pool}.List(ctx, runID)
+	r.Requests = count(r.Events, runlog.RequestReceived)
+	r.Crashes = count(r.Events, runlog.WorkerCrashed)
 	return r, err
 }
 

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Be_Vietnam_Pro, Saira_Condensed } from "next/font/google";
 import "@xyflow/react/dist/style.css";
 import "./globals.css";
+import Nav from "./nav";
 
 const text = Be_Vietnam_Pro({ subsets: ["vietnamese", "latin"], weight: ["400", "600"], variable: "--font-text" });
 const figures = Saira_Condensed({ subsets: ["vietnamese", "latin"], weight: ["600"], variable: "--font-figures" });
@@ -14,7 +15,7 @@ export const metadata: Metadata = {
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="vi" className={`${text.variable} ${figures.variable}`}>
-      <body>{children}</body>
+      <body><Nav />{children}</body>
     </html>
   );
 }

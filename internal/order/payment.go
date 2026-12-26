@@ -40,16 +40,12 @@ func NewPayment(url string, log runlog.Log) Payment {
 // Charge trừ tiền cho một đơn. Mọi lần thử dùng chung một key vì chúng là cùng một ý định;
 // tạo key mới cho mỗi lần thử sẽ làm idempotency mất tác dụng.
 func (p Payment) Charge(ctx context.Context, cfg run.Config, o Order) error {
-	body, err := json.Marshal(map[string]any{"order_id": o.ID, "amount": o.Amount})
-	if err != nil {
-		return err
-	}
 	var last error
 	for attempt := 1; attempt <= p.Attempts; attempt++ {
 		if err := p.log(ctx, cfg, o, attempt, runlog.AttemptStarted); err != nil {
 			return err
 		}
-		last = p.try(ctx, cfg, "charge-"+o.ID, body)
+		last = p.Send(ctx, cfg, o)
 
 		kind := runlog.AttemptSucceeded
 		if errors.Is(last, context.DeadlineExceeded) {
@@ -67,7 +63,12 @@ func (p Payment) Charge(ctx context.Context, cfg run.Config, o Order) error {
 	return fmt.Errorf("%w sau %d lần thử: %w", ErrUnconfirmed, p.Attempts, last)
 }
 
-func (p Payment) try(ctx context.Context, cfg run.Config, key string, body []byte) error {
+// Send gọi cổng thanh toán đúng một lần.
+func (p Payment) Send(ctx context.Context, cfg run.Config, o Order) error {
+	body, err := json.Marshal(map[string]any{"order_id": o.ID, "amount": o.Amount})
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL, bytes.NewReader(body))
@@ -75,7 +76,7 @@ func (p Payment) try(ctx context.Context, cfg run.Config, key string, body []byt
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", key)
+	req.Header.Set("Idempotency-Key", "charge-"+o.ID)
 	cfg.SetHeader(req.Header)
 	res, err := p.HTTP.Do(req)
 	if err != nil {

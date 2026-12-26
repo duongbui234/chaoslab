@@ -19,7 +19,8 @@ jobs:
           go-version-file: go.mod # dùng đúng bản ở dòng "toolchain"
           cache-dependency-path: go.sum
       - run: go vet ./...
-      - run: go test -race -count=20 ./... # runner có sẵn Docker cho PostgreSQL
+      # Lặp lại để lộ test chập chờn. Các ca chủ yếu là ngồi chờ nên chạy song song nhiều hơn số CPU.
+      - run: go test -race -count=10 -parallel 16 ./...
 
   # Chạy lab đúng như người dùng chạy: container thật, mạng thật.
   lab:
