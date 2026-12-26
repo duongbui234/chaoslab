@@ -3,8 +3,11 @@ import { lengthOf, startRun, type Run } from "./run";
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+// Phát chậm để một lần chạy dài khoảng 5 giây. Lần chạy vài ms thì có chậm mấy cũng không thấy gì.
+const slowdownOf = (run: Run) => Math.min(20, Math.max(1, Math.round(5000 / lengthOf(run))));
+
 // useLab giữ kết quả các lần chạy và điều khiển việc phát lại.
-export function useLab(lab: string, slowdown: number) {
+export function useLab(lab: string) {
   const [runs, setRuns] = useState<Record<string, Run>>({});
   const [guesses, setGuesses] = useState<Record<string, number>>({});
   const [watched, setWatched] = useState<Record<string, true>>({}); // đã xem hết phần phát lại
@@ -20,6 +23,7 @@ export function useLab(lab: string, slowdown: number) {
   useEffect(() => {
     if (!playing || !run) return;
     const end = lengthOf(run);
+    const slowdown = slowdownOf(run);
     let frame = 0;
     let began: number | undefined;
     const tick = (t: number) => {
@@ -31,7 +35,7 @@ export function useLab(lab: string, slowdown: number) {
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, run, shown, slowdown]);
+  }, [playing, run, shown]);
 
   function finish(id: string) {
     setPlaying(false);
@@ -69,7 +73,8 @@ export function useLab(lab: string, slowdown: number) {
   }
 
   return {
-    runs, shown, run, now, playing, busy, error, bench, slowdown, guesses,
+    runs, shown, run, now, playing, busy, error, bench, guesses,
+    slowdown: run ? slowdownOf(run) : 1,
     locked: busy !== "" || playing,
     seen: (id: string): Run | undefined => (watched[id] ? runs[id] : undefined),
     guess: (id: string, n: number) => setGuesses((g) => ({ ...g, [id]: n })),

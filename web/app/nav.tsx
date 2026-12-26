@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-const labs = [["/", "Trả lời trễ"], ["/worker/", "Worker bị giết"]];
+const labs = [["/", "Trả lời trễ"], ["/worker/", "Worker bị giết"], ["/lost-message/", "Đơn bị bỏ quên"]];
 
 export default function Nav() {
   const path = usePathname();

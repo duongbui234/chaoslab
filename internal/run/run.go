@@ -1,7 +1,7 @@
-// Package run mô tả một lần chạy lab: mã số, các công tắc pattern, và điểm chết của worker.
+// Package run mô tả một lần chạy lab: mã số, các công tắc pattern, và chỗ một tiến trình sẽ chết.
 //
 // Cấu hình này đi kèm trong header của từng request và từng message, từ lab tới order,
-// worker rồi tới fakepay. Nhờ vậy đổi công tắc không cần khởi động lại container nào,
+// relay, worker rồi tới fakepay. Nhờ vậy đổi công tắc không cần khởi động lại container nào,
 // và hai lần chạy khác nhau không nhìn thấy cấu hình của nhau.
 package run
 
@@ -15,16 +15,24 @@ type Config struct {
 	ID         string     `json:"id"`
 	Idempotent bool       `json:"idempotent"` // fakepay có tôn trọng Idempotency-Key không
 	Inbox      bool       `json:"inbox"`      // worker có ghi nhớ message đã xử lý không
+	Outbox     bool       `json:"outbox"`     // order có ghi message vào cùng transaction với đơn không
 	Crash      CrashPoint `json:"crash"`
 }
 
-// CrashPoint là chỗ worker tự giết mình, ở lần giao đầu tiên của message.
+// CrashPoint là chỗ một tiến trình tự giết mình, ở lần thử đầu tiên.
 type CrashPoint string
 
 const (
-	NoCrash          CrashPoint = ""
-	CrashAfterCharge CrashPoint = "after_charge" // đã trừ tiền, chưa commit
-	CrashAfterCommit CrashPoint = "after_commit" // đã commit, chưa ack
+	NoCrash CrashPoint = ""
+
+	// order: đã lưu đơn, chưa gửi message
+	CrashBeforePublish CrashPoint = "before_publish"
+	// relay: đã gửi message, chưa đánh dấu trong outbox
+	CrashAfterPublish CrashPoint = "after_publish"
+	// worker: đã trừ tiền, chưa commit
+	CrashAfterCharge CrashPoint = "after_charge"
+	// worker: đã commit, chưa ack
+	CrashAfterCommit CrashPoint = "after_commit"
 )
 
 const header = "X-Run-Config"

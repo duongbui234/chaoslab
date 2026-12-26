@@ -4,7 +4,7 @@ import type { View } from "./run";
 export default function Timeline({ lanes, end, now, tail }: { lanes: View["lanes"]; end: number; now: number; tail: number }) {
   const span = Math.max(end * tail, 66); // ca không lỗi chỉ dài vài ms
   const percent = (ms: number) => `${(ms / span) * 100}%`;
-  const step = span > 1500 ? 500 : span > 200 ? 300 : 20;
+  const step = [20, 100, 300, 500].find((s) => span / s < 5.5) ?? 1000; // nhiều mốc hơn thì chữ đè nhau
   const ticks = Array.from({ length: Math.floor(span / step) + 1 }, (_, i) => i * step).filter((t) => t < span * 0.95); // mốc sát mép sẽ tràn chữ ra ngoài
 
   return (

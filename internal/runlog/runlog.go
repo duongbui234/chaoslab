@@ -16,6 +16,10 @@ import (
 // Các loại sự kiện.
 const (
 	FaultInjected = "fault.injected"
+	RunGaveUp     = "run.gave_up" // đợi đủ lâu mà không ai làm gì nữa
+
+	ProcessCrashed = "process.crashed"
+	ProcessStarted = "process.started" // sống lại sau khi chết
 
 	OrderCreated        = "order.created"
 	OrderPaid           = "order.paid"
@@ -26,12 +30,12 @@ const (
 	AttemptTimedOut  = "attempt.timed_out"
 	AttemptFailed    = "attempt.failed"
 
+	OutboxSaved      = "outbox.saved"
+	OutboxSent       = "outbox.sent" // đã đánh dấu là gửi xong
 	MessagePublished = "message.published"
 	MessageReceived  = "message.received"
 	MessageSkipped   = "message.skipped" // inbox cho biết đã xử lý rồi
 	MessageAcked     = "message.acked"
-	WorkerCrashed    = "worker.crashed"
-	WorkerStarted    = "worker.started"
 
 	RequestReceived = "request.received"
 	ChargeCreated   = "charge.created"
@@ -62,6 +66,19 @@ func (l Postgres) Append(ctx context.Context, e Event) error {
 		INSERT INTO run_events (run_id, service, order_id, attempt, kind)
 		VALUES ($1, $2, NULLIF($3, ''), NULLIF($4, 0), $5)`,
 		e.RunID, e.Service, e.OrderID, e.Attempt, e.Kind)
+	return err
+}
+
+// ReportRestart ghi vào nhật ký của những lần chạy đã giết service này rằng nó vừa sống lại.
+// Giả định mỗi service chỉ có một tiến trình; nếu có nhiều, tiến trình khác khởi động sẽ bị ghi nhầm.
+func (l Postgres) ReportRestart(ctx context.Context, service string) error {
+	_, err := l.Pool.Exec(ctx, `
+		INSERT INTO run_events (run_id, service, kind)
+		SELECT run_id, service, $3 FROM run_events crashed
+		WHERE service = $1 AND kind = $2 AND NOT EXISTS (
+			SELECT 1 FROM run_events e
+			WHERE e.run_id = crashed.run_id AND e.service = $1 AND e.kind = $3)`,
+		service, ProcessCrashed, ProcessStarted)
 	return err
 }
 

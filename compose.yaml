@@ -1,7 +1,7 @@
 # Giao diện web:  docker compose up --build         rồi mở http://localhost:8080
 # Trong terminal: docker compose run --rm --build lab
 #
-# Chỉ web mở cổng ra máy, và chỉ ở localhost. API của Toxiproxy không có xác thực
+# Chỉ web và Jaeger mở cổng ra máy, và chỉ ở localhost. API của Toxiproxy không có xác thực
 # nên không bao giờ được mở ra ngoài mạng Compose.
 name: chaoslab
 
@@ -11,6 +11,16 @@ x-app: &app
     target: app
   environment: &env
     DATABASE_URL: postgres://lab:lab@db:5432/lab
+    NATS_URL: nats://nats:4222
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+
+# Cho những service mà lab giết thật. Không dùng "restart: always" để dựng chúng dậy: Docker
+# chờ lâu gấp đôi sau mỗi lần chết liên tiếp, nên lab chạy càng nhiều sẽ càng chậm.
+# $$0 là lệnh con ghi ở "command".
+x-mortal: &mortal
+  <<: *app
+  init: true
+  entrypoint: ["sh", "-c", "while :; do chaoslab $$0; sleep 0.2; done"]
 
 x-healthcheck: &healthcheck
   test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
@@ -50,21 +60,23 @@ services:
       <<: *healthcheck
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8222/healthz"]
 
-  # Lab giết tiến trình worker thật. Không dùng "restart: always" để dựng nó dậy: Docker chờ
-  # lâu gấp đôi sau mỗi lần chết liên tiếp, nên lab chạy càng nhiều sẽ càng chậm.
   worker:
-    <<: *app
-    init: true
-    entrypoint: ["sh", "-c", "while :; do chaoslab worker; sleep 0.2; done"]
-    command: []
+    <<: *mortal
+    command: ["worker"]
     environment:
       <<: *env
       PAYMENT_URL: http://fakepay:8080/charges
-      NATS_URL: nats://nats:4222
     depends_on:
       migrate: { condition: service_completed_successfully }
       nats: { condition: service_healthy }
       fakepay: { condition: service_healthy }
+
+  relay:
+    <<: *mortal
+    command: ["relay"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      nats: { condition: service_healthy }
 
   # Nằm giữa order và fakepay. Mọi lỗi mạng của lab được tiêm ở đây.
   toxiproxy:
@@ -78,12 +90,11 @@ services:
       test: ["CMD", "/toxiproxy-cli", "list"]
 
   order:
-    <<: *app
+    <<: *mortal
     command: ["order"]
     environment:
       <<: *env
       PAYMENT_URL: http://toxiproxy:8666/charges
-      NATS_URL: nats://nats:4222
     healthcheck: *healthcheck
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -100,11 +111,19 @@ services:
       <<: *env
       ORDER_URL: http://order:8080
       TOXIPROXY_URL: http://toxiproxy:8474
+      JAEGER_UI_URL: http://localhost:${CHAOSLAB_JAEGER_PORT:-16686}
     ports: ["127.0.0.1:${CHAOSLAB_PORT:-8080}:8080"]
     healthcheck: *healthcheck
     depends_on:
+      jaeger: { condition: service_started }
       order: { condition: service_healthy }
+      relay: { condition: service_started }
       worker: { condition: service_started }
+
+  # Chỉ dùng để xem trace từ trang web. Lab trong terminal không cần nó.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["127.0.0.1:${CHAOSLAB_JAEGER_PORT:-16686}:16686"]
 
   lab:
     <<: *app
@@ -113,6 +132,7 @@ services:
     profiles: [lab] # chỉ chạy khi được gọi tên, không chạy theo "up"
     depends_on:
       order: { condition: service_healthy }
+      relay: { condition: service_started }
       worker: { condition: service_started }
 
 configs:

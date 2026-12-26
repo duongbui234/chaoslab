@@ -8,8 +8,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"chaoslab/internal/run"
@@ -68,33 +69,69 @@ func accept(place func(context.Context, run.Config, Order) (paid bool, err error
 	}
 }
 
-// Enqueue lưu đơn rồi gửi vào hàng đợi cho worker thanh toán.
+// Enqueue lưu đơn và để worker thanh toán sau.
 //
-// Hai việc này không nằm chung transaction được: nếu tiến trình chết ở giữa, đơn sẽ
-// kẹt ở pending mãi mãi. Cách sửa là outbox, để dành cho lab sau.
+// Database và hàng đợi là hai nơi khác nhau, không có transaction nào ôm được cả hai. Cách
+// thường gặp là lưu đơn rồi gửi message; chết ở giữa thì đơn kẹt ở pending mãi mãi.
+// Với outbox, order chỉ ghi vào database: đơn hàng và message cần gửi trong cùng một
+// transaction. Relay lo việc gửi.
 func (s Service) Enqueue(ctx context.Context, cfg run.Config, o Order) (paid bool, err error) {
-	if err := s.create(ctx, cfg, o); err != nil {
-		return false, err
-	}
-	body, err := json.Marshal(o)
+	m, err := newMessage(ctx, cfg, o)
 	if err != nil {
 		return false, err
 	}
-	msg := &nats.Msg{Subject: subject, Data: body, Header: nats.Header{}}
-	cfg.SetHeader(http.Header(msg.Header))
-	if _, err := s.Queue.PublishMsg(ctx, msg, jetstream.WithMsgID(cfg.ID+"/"+o.ID)); err != nil {
+	if cfg.Outbox {
+		err = s.createWithOutbox(ctx, cfg, o, m)
+	} else {
+		err = s.create(ctx, cfg, o)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := crashIf(ctx, s.Log, cfg, run.CrashBeforePublish, runlog.Event{Service: "order", OrderID: o.ID}); err != nil {
+		return false, err
+	}
+	if cfg.Outbox {
+		return false, nil
+	}
+	if err := publish(ctx, s.Queue, m); err != nil {
 		return false, err
 	}
 	return false, s.log(ctx, cfg, o, runlog.MessagePublished)
 }
 
-func (s Service) create(ctx context.Context, cfg run.Config, o Order) error {
-	_, err := s.Pool.Exec(ctx, `INSERT INTO orders (run_id, id, amount, status) VALUES ($1, $2, $3, $4)`,
-		cfg.ID, o.ID, o.Amount, StatusPending)
+func (s Service) createWithOutbox(ctx context.Context, cfg run.Config, o Order, m message) error {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := insertOrder(ctx, tx, cfg, o); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO outbox (run_id, order_id, headers, payload) VALUES ($1, $2, $3, $4)`,
+			cfg.ID, o.ID, m.header, m.body)
+		return err
+	})
 	if err != nil {
 		return err
 	}
+	if err := s.log(ctx, cfg, o, runlog.OrderCreated); err != nil {
+		return err
+	}
+	return s.log(ctx, cfg, o, runlog.OutboxSaved)
+}
+
+func (s Service) create(ctx context.Context, cfg run.Config, o Order) error {
+	if err := insertOrder(ctx, s.Pool, cfg, o); err != nil {
+		return err
+	}
 	return s.log(ctx, cfg, o, runlog.OrderCreated)
+}
+
+// insertOrder chạy được cả trong lẫn ngoài transaction.
+func insertOrder(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, cfg run.Config, o Order) error {
+	_, err := db.Exec(ctx, `INSERT INTO orders (run_id, id, amount, status) VALUES ($1, $2, $3, $4)`,
+		cfg.ID, o.ID, o.Amount, StatusPending)
+	return err
 }
 
 // Place lưu đơn rồi thanh toán. Đơn được commit trước khi gọi cổng thanh toán,

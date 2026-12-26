@@ -3,9 +3,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,12 +17,15 @@ import (
 	toxiproxy "github.com/Shopify/toxiproxy/v2/client"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"chaoslab/internal/db"
 	"chaoslab/internal/fakepay"
 	"chaoslab/internal/order"
 	"chaoslab/internal/runlog"
 	"chaoslab/internal/scenario"
+	"chaoslab/internal/tracing"
 	"chaoslab/internal/web"
 )
 
@@ -28,10 +33,10 @@ const usage = `cách dùng: chaoslab <lệnh>
 
   web                 giao diện web của lab
   run                 chạy mọi lab trong terminal
-  run <lab>           chạy một lab: double-charge, worker-crash
+  run <lab>           chạy một lab: double-charge, worker-crash, lost-message
   migrate             tạo bảng trong database
-  order, worker,
-  fakepay             chạy một service`
+  order, relay,
+  worker, fakepay     chạy một service`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,6 +65,7 @@ func command(ctx context.Context, args []string) error {
 	}{
 		"migrate": {db.Migrate, nil},
 		"order":   {serveOrder, []string{"PAYMENT_URL", "NATS_URL"}},
+		"relay":   {runRelay, []string{"NATS_URL"}},
 		"worker":  {runWorker, []string{"PAYMENT_URL", "NATS_URL"}},
 		"fakepay": {serveFakepay, nil},
 		"web":     {serveWeb, []string{"ORDER_URL", "TOXIPROXY_URL", "WEB_DIR"}},
@@ -75,6 +81,11 @@ func command(ctx context.Context, args []string) error {
 			return fmt.Errorf("thiếu biến môi trường %s", key)
 		}
 	}
+	flush, err := tracing.Setup(ctx, args[0], args[0] == "web")
+	if err != nil {
+		return err
+	}
+	defer flush()
 	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err
@@ -86,30 +97,53 @@ func command(ctx context.Context, args []string) error {
 	return c.run(ctx, pool)
 }
 
-func serveOrder(ctx context.Context, pool *pgxpool.Pool) error {
+func openQueue(ctx context.Context) (*nats.Conn, jetstream.JetStream, error) {
 	nc, err := nats.Connect(os.Getenv("NATS_URL"))
+	if err != nil {
+		return nil, nil, err
+	}
+	queue, err := order.OpenQueue(ctx, nc)
+	return nc, queue, err
+}
+
+func serveOrder(ctx context.Context, pool *pgxpool.Pool) error {
+	nc, queue, err := openQueue(ctx)
 	if err != nil {
 		return err
 	}
 	defer nc.Close()
-	queue, err := order.OpenQueue(ctx, nc)
+	log := runlog.Postgres{Pool: pool}
+	pay := order.NewPayment(os.Getenv("PAYMENT_URL"), log)
+	if v := os.Getenv("PAYMENT_TIMEOUT"); v != "" {
+		if pay.Timeout, err = time.ParseDuration(v); err != nil {
+			return err
+		}
+	}
+	return serve(ctx, "/", order.Service{
+		Pool: pool, Log: log, Queue: queue, Payment: pay,
+	}.Handler(), func() error { return log.ReportRestart(ctx, "order") })
+}
+
+func runRelay(ctx context.Context, pool *pgxpool.Pool) error {
+	nc, queue, err := openQueue(ctx)
 	if err != nil {
 		return err
 	}
+	defer nc.Close()
 	log := runlog.Postgres{Pool: pool}
-	return serve(ctx, "/", order.Service{
-		Pool: pool, Log: log, Queue: queue, Payment: order.NewPayment(os.Getenv("PAYMENT_URL"), log),
-	}.Handler())
+	if err := log.ReportRestart(ctx, "relay"); err != nil {
+		return err
+	}
+	return order.Relay{Pool: pool, Queue: queue, Log: log}.Run(ctx)
 }
 
 func runWorker(ctx context.Context, pool *pgxpool.Pool) error {
-	nc, err := nats.Connect(os.Getenv("NATS_URL"))
+	nc, queue, err := openQueue(ctx)
 	if err != nil {
 		return err
 	}
 	defer nc.Close()
-	queue, err := order.OpenQueue(ctx, nc)
-	if err != nil {
+	if err := (runlog.Postgres{Pool: pool}).ReportRestart(ctx, "worker"); err != nil {
 		return err
 	}
 	return order.NewWorker(pool, os.Getenv("PAYMENT_URL")).Run(ctx, queue)
@@ -118,16 +152,26 @@ func runWorker(ctx context.Context, pool *pgxpool.Pool) error {
 func serveFakepay(ctx context.Context, pool *pgxpool.Pool) error {
 	return serve(ctx, "POST /charges", fakepay.Server{
 		Ledger: fakepay.PostgresLedger{Pool: pool}, Log: runlog.Postgres{Pool: pool},
-	})
+	}, nil)
 }
 
-// serve chạy một service ở cổng 8080 cho tới khi container bị dừng.
-func serve(ctx context.Context, pattern string, h http.Handler) error {
+// serve chạy một service cho tới khi container bị dừng. ready được gọi khi cổng đã mở.
+func serve(ctx context.Context, pattern string, h http.Handler, ready func() error) error {
 	mux := http.NewServeMux()
 	mux.Handle(pattern, h)
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
-	srv := &http.Server{Addr: ":8080", Handler: mux}
+	srv := &http.Server{Handler: otelhttp.NewHandler(mux, "", otelhttp.WithSpanNameFormatter(
+		func(_ string, r *http.Request) string { return r.Method + " " + r.URL.Path }))}
 
+	ln, err := net.Listen("tcp", cmp.Or(os.Getenv("LISTEN_ADDR"), ":8080"))
+	if err != nil {
+		return err
+	}
+	if ready != nil {
+		if err := ready(); err != nil {
+			return err
+		}
+	}
 	stopped := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
@@ -135,7 +179,7 @@ func serve(ctx context.Context, pattern string, h http.Handler) error {
 		defer cancel()
 		stopped <- srv.Shutdown(grace)
 	}()
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return <-stopped
@@ -158,7 +202,7 @@ func serveWeb(ctx context.Context, pool *pgxpool.Pool) error {
 		})
 		return res, err
 	}
-	return serve(ctx, "/", web.New(os.DirFS(os.Getenv("WEB_DIR")), run))
+	return serve(ctx, "/", web.New(os.DirFS(os.Getenv("WEB_DIR")), os.Getenv("JAEGER_UI_URL"), run), nil)
 }
 
 func runLabs(ctx context.Context, pool *pgxpool.Pool, labs []scenario.Lab) error {

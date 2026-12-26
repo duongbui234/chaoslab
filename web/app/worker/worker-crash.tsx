@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import Bench from "../bench";
 import { Compare, source, Trial, Why } from "../parts";
@@ -11,8 +12,8 @@ function view(run: Run | undefined, now: number): View {
   const pay = fakepayView(events);
   const at = (kind: string) => events.find((e) => e.kind === kind)?.ms;
   const published = at("message.published");
-  const crashed = at("worker.crashed");
-  const restarted = at("worker.started");
+  const crashed = at("process.crashed");
+  const restarted = at("process.started");
   const paid = at("order.paid");
   const acked = at("message.acked");
   const skipped = at("message.skipped");
@@ -70,7 +71,7 @@ function view(run: Run | undefined, now: number): View {
 }
 
 export default function WorkerCrash() {
-  const lab = useLab("worker-crash", 3);
+  const lab = useLab("worker-crash");
   const [answered, setAnswered] = useState(false);
   const none = lab.seen("none");
   const inbox = lab.seen("inbox");
@@ -168,6 +169,18 @@ export default function WorkerCrash() {
                 nằm trong database của bạn, như trừ kho hay cộng điểm; key bảo vệ những gì nằm ở bên ngoài.
               </p>
             )}
+            {none?.traceUrl && (
+              <details>
+                <summary>Trace trong Jaeger có thấy worker chết không?</summary>
+                <p>
+                  Không. Một span chỉ được gửi đi khi đã kết thúc, mà worker chết giữa chừng. Mở{" "}
+                  <a href={none.traceUrl} target="_blank" rel="noreferrer">trace của ca không bảo vệ</a>: lần trừ tiền đầu
+                  tiên vẫn ở đó, nhưng mồ côi, không biết ai đã gọi. Vì vậy lab có nhật ký riêng, ghi xong mới làm việc, và
+                  timeline bên cạnh được vẽ từ nhật ký đó.
+                </p>
+              </details>
+            )}
+            <p className="next">Lab tiếp theo: <Link href="/lost-message/">đơn hàng bị bỏ quên</Link></p>
           </section>
         )}
         {lab.error && <p className="error" role="alert">{lab.error}</p>}

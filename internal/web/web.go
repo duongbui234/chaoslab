@@ -15,7 +15,8 @@ import (
 // RunFunc chạy một ca và trả về bằng chứng.
 type RunFunc func(context.Context, scenario.Lab, scenario.Case) (scenario.Result, error)
 
-func New(files fs.FS, run RunFunc) http.Handler {
+// New tạo handler. jaegerURL là địa chỉ Jaeger nhìn từ trình duyệt; rỗng thì không có link trace.
+func New(files fs.FS, jaegerURL string, run RunFunc) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("POST /api/runs", func(w http.ResponseWriter, r *http.Request) {
@@ -41,11 +42,16 @@ func New(files fs.FS, run RunFunc) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
+		out := struct {
 			scenario.Result
-			OK bool `json:"ok"`
-		}{res, res.OK()})
+			OK       bool   `json:"ok"`
+			TraceURL string `json:"traceUrl,omitempty"`
+		}{Result: res, OK: res.OK()}
+		if res.TraceID != "" && jaegerURL != "" {
+			out.TraceURL = jaegerURL + "/trace/" + res.TraceID
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
 	})
 	// Lab chỉ nghe ở localhost, nhưng trang web khác mở trong cùng trình duyệt vẫn gửi POST tới được.
 	return http.NewCrossOriginProtection().Handler(mux)
