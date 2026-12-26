@@ -22,45 +22,67 @@ Muốn chạy trong terminal, không cần giao diện:
 docker compose run --rm --build lab
 ```
 
-Khách đặt đúng một đơn 250.000đ. Cổng thanh toán trừ tiền ngay nhưng trả lời quá trễ, nên order service tưởng thất bại và thử lại. Lab chạy ba ca rồi đọc sổ sách:
-
-```text
-Ca                             Request   Lần trừ tiền   Đã trừ / phải trừ   Trạng thái đơn    Sổ sách
-đối chứng: không có lỗi        1         1              250000 / 250000     paid              đúng
-trả lời trễ, idempotency tắt   3         3              750000 / 250000     payment_unknown   SAI
-trả lời trễ, idempotency bật   3         1              250000 / 250000     payment_unknown   đúng
-```
-
-Dưới bảng là timeline từng bước của ca sai. Lệnh trả về mã lỗi khác 0 nếu bất kỳ ca nào không ra đúng kết quả trên, kể cả khi ca "tắt" tự nhiên đúng: lúc đó chính lab đang hỏng.
-
-Ở ca thứ ba, idempotency giữ cho khách chỉ bị trừ một lần, nhưng order service vẫn không biết thanh toán đã thành công. Vì vậy đơn dừng ở `payment_unknown` chứ không phải `failed`, và cần một bước đối soát để đi tiếp.
+Lệnh này chạy cả hai lab, in bảng và timeline từng bước. Thêm `run worker-crash` ở cuối để chỉ chạy một lab. Nó trả về mã lỗi khác 0 nếu bất kỳ ca nào không ra đúng kết quả bên dưới, kể cả khi ca không có bảo vệ tự nhiên đúng: lúc đó chính lab đang hỏng.
 
 ```sh
 docker compose exec db psql -U lab -c 'TABLE ledger'   # tự xem sổ
 docker compose down -v                                 # dọn sạch
 ```
 
+### Lab 1: Câu trả lời đến quá trễ
+
+Khách đặt đúng một đơn 250.000đ. Cổng thanh toán trừ tiền ngay nhưng trả lời quá trễ, nên order service tưởng thất bại và thử lại.
+
+| Ca | Request | Lần trừ tiền | Trạng thái đơn |
+|---|---|---|---|
+| Không có lỗi | 1 | 1 | `paid` |
+| Trả lời trễ, idempotency tắt | 3 | **3** | `payment_unknown` |
+| Trả lời trễ, idempotency bật | 3 | 1 | `payment_unknown` |
+
+Idempotency giữ cho khách chỉ bị trừ một lần, nhưng order service vẫn không biết thanh toán đã thành công. Vì vậy đơn dừng ở `payment_unknown` chứ không phải `failed`, và cần một bước đối soát để đi tiếp.
+
+### Lab 2: Worker bị giết giữa chừng
+
+Order gửi đơn vào hàng đợi NATS, một worker lấy ra xử lý. Worker trừ tiền xong thì bị giết thật (`os.Exit(137)`), NATS không thấy ack nên giao lại đơn cho worker vừa sống lại.
+
+| Worker chết lúc nào | Bảo vệ | Request | Lần trừ tiền |
+|---|---|---|---|
+| Không chết | không | 1 | 1 |
+| Đã trừ tiền, chưa commit | không | 2 | **2** |
+| Đã trừ tiền, chưa commit | chỉ inbox | 2 | **2** |
+| Đã trừ tiền, chưa commit | inbox và idempotency key | 2 | 1 |
+| Đã commit, chưa ack | không | 2 | **2** |
+| Đã commit, chưa ack | chỉ inbox | 1 | 1 |
+
+Inbox (bảng ghi lại message đã xử lý) là cách chống trùng quen thuộc, nhưng ở dòng thứ ba nó không cứu được khách. Dòng inbox nằm trong transaction chưa kịp commit nên mất theo worker, còn tiền thì đã đi. Transaction trong database của bạn không ôm được việc xảy ra ở một công ty khác; muốn an toàn thì chính công ty đó phải nhận ra key trùng.
+
 ## Các thành phần
 
 ```text
-web, lab ──► order ──► toxiproxy ──► fakepay
-    │          │      (tiêm lỗi)        │
-    └──────────┴────► PostgreSQL ◄──────┘
+Lab 1   order ──► toxiproxy ──► fakepay
+                  (giữ câu trả lời)
+
+Lab 2   order ──► NATS ──► worker ──► fakepay
+                          (bị giết)
 ```
+
+Hàng đợi là NATS JetStream vì nó ack từng message và thời gian chờ giao lại là một con số dễ thấy, nên lab ngắn và rõ. Kafka commit theo offset nên câu chuyện sẽ khác.
+
+`web` và `lab` là hai cách chạy cùng một hàm trong `internal/scenario`. Mọi thành phần ghi vào chung một PostgreSQL.
 
 Phần Go là một binary với nhiều lệnh con, mỗi service một container. Giao diện là file tĩnh do Next.js xuất ra, được server Go phục vụ cùng chỗ với API nên không cần chạy thêm Node.
 
-Một lần chạy chỉ dài khoảng 0,9 giây. Vì vậy trang web chạy lab xong rồi mới phát lại chậm các sự kiện đã ghi, thay vì cập nhật trực tiếp.
+Một lần chạy chỉ dài một, hai giây. Vì vậy trang web chạy lab xong rồi mới phát lại chậm các sự kiện đã ghi, thay vì cập nhật trực tiếp.
 
 | Thư mục | Vai trò |
 |---|---|
 | `web` | Giao diện: Next.js, React Flow |
-| `cmd/chaoslab` | Các lệnh `web`, `order`, `fakepay`, `migrate`, `run double-charge` |
+| `cmd/chaoslab` | Các lệnh `run`, `web`, `order`, `worker`, `fakepay`, `migrate` |
 | `internal/web` | API chạy lab và phục vụ giao diện |
-| `internal/order` | Nhận đơn, gọi cổng thanh toán, timeout và thử lại |
+| `internal/order` | Nhận đơn, gọi cổng thanh toán, thử lại; hàng đợi, worker, inbox và các điểm chết |
 | `internal/fakepay` | Cổng thanh toán giả và sổ tiền; không chứa code tạo lỗi |
 | `internal/scenario` | Tiêm lỗi, chạy lab, kiểm tra sổ sách; test và CLI dùng chung |
-| `internal/run` | Công tắc pattern của mỗi lần chạy, truyền qua header |
+| `internal/run` | Công tắc pattern và điểm chết của mỗi lần chạy, truyền qua header |
 | `internal/runlog` | Nhật ký sự kiện |
 | `internal/db` | Schema và migration |
 
@@ -79,10 +101,12 @@ cd web && npm ci && npm run e2e   # đi hết lab trên trình duyệt, cần Ch
 npm run dev                       # sửa giao diện, tự chuyển /api sang container
 ```
 
-Test Go chạy đúng lab ở trên với Toxiproxy nhúng trong tiến trình, thêm ca 10 request song song cùng key: khách chỉ được bị trừ một lần.
+Test Go chạy đúng hai lab ở trên. Toxiproxy và NATS được nhúng trong tiến trình test, còn worker chạy ở một tiến trình riêng để giết được thật. Ngoài ra có ca 10 request song song cùng key: khách chỉ được bị trừ một lần.
 
 ## Giới hạn đã biết
 
+- Lưu đơn rồi mới gửi vào hàng đợi là hai bước rời: chết ở giữa thì đơn kẹt ở `pending`. Lab outbox sẽ xử lý.
+- Message thất bại quá 5 lần sẽ nằm im trong stream; chưa có dead letter queue.
 - Mọi service dùng chung một database. Cổng thanh toán thật có database riêng; sẽ tách khi có lab làm hỏng database.
 - Thử lại ngay lập tức, chưa có backoff và jitter.
 - Fakepay chưa từ chối khi cùng một key được dùng lại với số tiền khác.
@@ -93,7 +117,8 @@ Test Go chạy đúng lab ở trên với Toxiproxy nhúng trong tiến trình, 
 - [x] Chạy lab trên PostgreSQL
 - [x] Docker Compose và một lệnh chạy lab
 - [x] Trang web: đoán kết quả, chạy, xem timeline, bật pattern, so sánh
-- [ ] Lab worker bị giết giữa chừng
+- [x] Lab worker bị giết giữa chừng
+- [ ] Lab outbox: đơn kẹt mãi vì mất event
 
 ## Không làm trong 12 tuần đầu
 

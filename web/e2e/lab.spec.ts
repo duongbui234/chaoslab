@@ -29,7 +29,7 @@ test("đoán, gây lỗi, bật idempotency, rồi so sánh", async ({ page }) =
   await expect(notices).toHaveCount(1);
 
   await page.getByRole("button", { name: "Chạy thêm ca không có lỗi để đối chứng" }).click();
-  const charges = page.getByRole("row", { name: /Số lần trừ tiền/ }).getByRole("cell");
+  const charges = page.getByRole("row", { name: /Số lần trừ/ }).getByRole("cell");
   await expect(charges).toHaveText(["3", "1", "1"]);
 
   // Bảng so sánh từng tràn sang và bị khung bên phải đè lên.

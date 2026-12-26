@@ -1,5 +1,5 @@
-// Package scenario chạy một lab từ đầu đến cuối và trả về bằng chứng.
-// Test và CLI dùng chung các hàm ở đây; chỉ khác nhau ở Env.
+// Package scenario chạy các lab từ đầu đến cuối và trả về bằng chứng.
+// Test, CLI và web dùng chung các hàm ở đây; chỉ khác nhau ở Env.
 package scenario
 
 import (
@@ -28,37 +28,8 @@ const PaymentProxy = "order_to_fakepay"
 // Env là hệ thống mà lab chạy trên đó.
 type Env struct {
 	Pool      *pgxpool.Pool
-	OrderURL  string
+	OrderURL  string // địa chỉ gốc của order service
 	Toxiproxy *toxiproxy.Client
-}
-
-// Case là một lần chạy: có lỗi hay không, pattern bật hay tắt, và kết quả phải thấy.
-type Case struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	LateResponse bool   `json:"lateResponse"`
-	Idempotent   bool   `json:"idempotent"`
-	Want         Want   `json:"-"`
-}
-
-type Want struct {
-	Requests, Charges int
-	OrderStatus       string
-}
-
-var DoubleChargeCases = []Case{
-	{
-		ID: "control", Name: "đối chứng: không có lỗi",
-		Want: Want{Requests: 1, Charges: 1, OrderStatus: order.StatusPaid},
-	},
-	{
-		ID: "off", Name: "trả lời trễ, idempotency tắt", LateResponse: true,
-		Want: Want{Requests: 3, Charges: 3, OrderStatus: order.StatusPaymentUnknown},
-	},
-	{
-		ID: "on", Name: "trả lời trễ, idempotency bật", LateResponse: true, Idempotent: true,
-		Want: Want{Requests: 3, Charges: 1, OrderStatus: order.StatusPaymentUnknown},
-	},
 }
 
 // Exclusive đợi tới lượt rồi mới chạy fn. Lỗi được tiêm lên proxy dùng chung, nên hai lần
@@ -79,10 +50,10 @@ func Exclusive(ctx context.Context, pool *pgxpool.Pool, fn func() error) error {
 	return fn()
 }
 
-// DoubleCharge đặt đúng một đơn hàng rồi kiểm tra khách bị trừ tiền mấy lần.
+// Run đặt đúng một đơn hàng, gây lỗi của ca đó, rồi kiểm tra khách bị trừ tiền mấy lần.
 // Lỗi tác động lên cả proxy, nên khi Env được dùng chung thì phải gọi bên trong Exclusive.
-func DoubleCharge(ctx context.Context, env Env, c Case) (res Result, err error) {
-	cfg := run.Config{ID: rand.Text(), Idempotent: c.Idempotent}
+func Run(ctx context.Context, env Env, lab Lab, c Case) (res Result, err error) {
+	cfg := run.Config{ID: rand.Text(), Idempotent: c.Idempotent, Inbox: c.Inbox, Crash: c.Crash}
 
 	// Lần chạy trước có thể đã bị ngắt giữa chừng và để lại lỗi trên proxy.
 	if err := env.Toxiproxy.ResetState(); err != nil {
@@ -94,10 +65,10 @@ func DoubleCharge(ctx context.Context, env Env, c Case) (res Result, err error) 
 			return res, err
 		}
 	}
-	if err := env.placeOrder(ctx, cfg, order.Order{ID: "o-1", Amount: 250_000}); err != nil {
+	if err := env.placeOrder(ctx, cfg, lab.path, order.Order{ID: "o-1", Amount: 250_000}); err != nil {
 		return res, err
 	}
-	if err := waitSettled(ctx, env.Pool, cfg.ID); err != nil {
+	if err := env.waitSettled(ctx, cfg.ID, lab.settled); err != nil {
 		return res, err
 	}
 	return check(ctx, env.Pool, c, cfg.ID)
@@ -116,12 +87,12 @@ func (e Env) delayPaymentResponse(ctx context.Context, cfg run.Config) error {
 	return runlog.Postgres{Pool: e.Pool}.Append(ctx, runlog.Event{RunID: cfg.ID, Service: "lab", Kind: runlog.FaultInjected})
 }
 
-func (e Env) placeOrder(ctx context.Context, cfg run.Config, o order.Order) error {
+func (e Env) placeOrder(ctx context.Context, cfg run.Config, path string, o order.Order) error {
 	body, err := json.Marshal(o)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.OrderURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.OrderURL+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -138,27 +109,26 @@ func (e Env) placeOrder(ctx context.Context, cfg run.Config, o order.Order) erro
 	return nil
 }
 
-// waitSettled đợi fakepay xử lý xong mọi lần thử mà order đã gửi. Order bỏ cuộc không có
-// nghĩa là fakepay đã xong; đếm sổ quá sớm có thể bỏ sót một lần trừ tiền.
-func waitSettled(ctx context.Context, pool *pgxpool.Pool, runID string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+// waitSettled đợi hệ thống làm xong mọi việc của lần chạy, dựa vào nhật ký chứ không
+// đợi một khoảng thời gian cố định.
+func (e Env) waitSettled(ctx context.Context, runID string, settled func([]runlog.Event) bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	for {
-		var sent, handled int
-		err := pool.QueryRow(ctx, `
-			SELECT count(*) FILTER (WHERE kind = $2), count(*) FILTER (WHERE kind IN ($3, $4))
-			FROM run_events WHERE run_id = $1`,
-			runID, runlog.AttemptStarted, runlog.ChargeCreated, runlog.ChargeReplayed).
-			Scan(&sent, &handled)
+		events, err := runlog.Postgres{Pool: e.Pool}.List(ctx, runID)
 		if err != nil {
 			return fmt.Errorf("đợi hệ thống lắng xuống: %w", err)
 		}
-		if handled == sent {
+		if settled(events) {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("hệ thống không lắng xuống: order gửi %d lần, fakepay mới xử lý %d: %w", sent, handled, ctx.Err())
+			last := "chưa có sự kiện nào"
+			if len(events) > 0 {
+				last = "sự kiện cuối là " + events[len(events)-1].Kind
+			}
+			return fmt.Errorf("hệ thống không lắng xuống, %s: %w", last, ctx.Err())
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

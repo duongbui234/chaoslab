@@ -2,34 +2,27 @@
 
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from "@xyflow/react";
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
-import type { Run, Story } from "./run";
+import type { View } from "./run";
 
-type State = { text: string; tone: "" | "wait" | "bad" | "good" };
-type ServiceId = "order" | "toxiproxy" | "fakepay";
 type Service = Node<{ name: string; vertical: boolean }, "service">;
 
 // Trạng thái đi qua context chứ không nằm trong node. Lúc phát lại nó đổi theo từng khung hình,
 // mà React Flow gặp mảng node mới thì ẩn cả sơ đồ để đo lại kích thước.
-const States = createContext({} as Record<ServiceId, State>);
+const States = createContext<View["nodes"]>([]);
 
 function ServiceNode({ id, data }: NodeProps<Service>) {
-  const state = useContext(States)[id as ServiceId];
+  const state = useContext(States).find((n) => n.id === id);
   return (
-    <div className="node" data-tone={state.tone}>
+    <div className="node" data-tone={state?.tone}>
       <Handle type="target" position={data.vertical ? Position.Top : Position.Left} />
       <strong>{data.name}</strong>
-      <span>{state.text}</span>
+      <span>{state?.text}</span>
       <Handle type="source" position={data.vertical ? Position.Bottom : Position.Right} />
     </div>
   );
 }
 
 const nodeTypes = { service: ServiceNode };
-
-const layout = (vertical: boolean): Service[] =>
-  ([["order", "Order service"], ["toxiproxy", "Toxiproxy"], ["fakepay", "Fakepay"]] as const).map(([id, name], i) => ({
-    id, type: "service", position: vertical ? { x: 0, y: i * 104 } : { x: i * 284, y: 0 }, data: { name, vertical },
-  }));
 
 const narrowQuery = "(max-width: 640px)";
 const subscribe = (onChange: () => void) => {
@@ -38,44 +31,31 @@ const subscribe = (onChange: () => void) => {
   return () => media.removeEventListener("change", onChange);
 };
 
-// Sơ đồ vẽ cố định, không suy ra từ dữ liệu chạy: một service chết vẫn phải hiện trên sơ đồ.
-export default function Topology({ run, story, now }: { run?: Run; story?: Story; now: number }) {
+// Sơ đồ là một chuỗi service cố định, không suy ra từ dữ liệu chạy: một service chết vẫn phải hiện.
+export default function Topology({ nodes, links }: Pick<View, "nodes" | "links">) {
   const vertical = useSyncExternalStore(subscribe, () => matchMedia(narrowQuery).matches, () => false);
-
-  const attempt = story?.attempts.findLast((a) => a.start <= now);
-  const waiting = attempt !== undefined && now < attempt.end;
-  const timeouts = story?.attempts.filter((a) => a.end <= now && a.outcome === "attempt.timed_out").length ?? 0;
-  const handled = story?.handled.filter((h) => h.ms <= now) ?? [];
-  const charges = handled.filter((h) => h.charged).length;
-  const done = story !== undefined && now >= story.end;
-
-  const nodes = useMemo(() => layout(vertical), [vertical]);
-  const states: Record<ServiceId, State> = {
-    order: done
-      ? { text: `đơn: ${run!.orderStatus}`, tone: run!.orderStatus === "paid" ? "good" : "wait" }
-      : waiting ? { text: `đang chờ, lần ${attempt.n}`, tone: "wait" } : { text: "chưa có đơn", tone: "" },
-    toxiproxy: !run || run.case.lateResponse
-      ? { text: "giữ câu trả lời 5 giây", tone: run ? "wait" : "" }
-      : { text: "cho qua bình thường", tone: "" },
-    fakepay: {
-      text: charges ? `đã trừ tiền ${charges} lần` : "chưa trừ tiền",
-      tone: charges > 1 ? "bad" : charges === 1 ? "good" : "",
-    },
-  };
-  const edges: Edge[] = [
-    { id: "a", source: "order", target: "toxiproxy", animated: waiting, label: timeouts ? `hết giờ ${timeouts} lần` : undefined },
-    { id: "b", source: "toxiproxy", target: "fakepay", animated: waiting, label: handled.length ? `${handled.length} request` : undefined },
-  ];
+  const chain = nodes.map((n) => `${n.id}:${n.name}`).join("|");
+  const flowNodes = useMemo((): Service[] => {
+    const gap = chain.split("|").length > 3 ? 230 : 284; // khớp với độ rộng .node trong globals.css
+    return chain.split("|").map((part, i) => {
+      const [id, name] = part.split(":");
+      return { id, type: "service", position: vertical ? { x: 0, y: i * 104 } : { x: i * gap, y: 0 }, data: { name, vertical } };
+    });
+  }, [chain, vertical]);
+  const edges: Edge[] = links.map((link, i) => ({
+    id: String(i), source: nodes[i].id, target: nodes[i + 1].id, animated: link.active, label: link.label,
+  }));
 
   return (
-    <div className="topology" role="img" aria-label="Order service gọi Fakepay đi qua Toxiproxy">
-      <States value={states}>
+    <div className="topology" data-count={nodes.length} role="img" aria-label={nodes.map((n) => n.name).join(" nối tới ")}>
+      <States value={nodes}>
         <ReactFlow
           key={vertical ? "doc" : "ngang"} // đổi chiều thì canh khung lại từ đầu
-          nodes={nodes}
+          nodes={flowNodes}
           edges={edges}
           nodeTypes={nodeTypes}
           fitView
+          fitViewOptions={{ padding: 0.01 }}
           forceColorMode="light"
           nodesDraggable={false}
           nodesConnectable={false}

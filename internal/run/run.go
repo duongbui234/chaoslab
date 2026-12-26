@@ -1,38 +1,48 @@
-// Package run mô tả một lần chạy lab: mã số và các công tắc pattern.
+// Package run mô tả một lần chạy lab: mã số, các công tắc pattern, và điểm chết của worker.
 //
-// Cấu hình này đi kèm trong header của từng request, từ lab tới order rồi tới fakepay.
-// Nhờ vậy bật hay tắt pattern không cần khởi động lại container nào.
+// Cấu hình này đi kèm trong header của từng request và từng message, từ lab tới order,
+// worker rồi tới fakepay. Nhờ vậy đổi công tắc không cần khởi động lại container nào,
+// và hai lần chạy khác nhau không nhìn thấy cấu hình của nhau.
 package run
 
 import (
-	"errors"
+	"encoding/json"
+	"fmt"
 	"net/http"
 )
 
 type Config struct {
-	ID         string
-	Idempotent bool // fakepay có tôn trọng Idempotency-Key không
+	ID         string     `json:"id"`
+	Idempotent bool       `json:"idempotent"` // fakepay có tôn trọng Idempotency-Key không
+	Inbox      bool       `json:"inbox"`      // worker có ghi nhớ message đã xử lý không
+	Crash      CrashPoint `json:"crash"`
 }
+
+// CrashPoint là chỗ worker tự giết mình, ở lần giao đầu tiên của message.
+type CrashPoint string
 
 const (
-	headerID         = "X-Run-ID"
-	headerIdempotent = "X-Run-Idempotency"
+	NoCrash          CrashPoint = ""
+	CrashAfterCharge CrashPoint = "after_charge" // đã trừ tiền, chưa commit
+	CrashAfterCommit CrashPoint = "after_commit" // đã commit, chưa ack
 )
 
+const header = "X-Run-Config"
+
 func (c Config) SetHeader(h http.Header) {
-	h.Set(headerID, c.ID)
-	h.Set(headerIdempotent, map[bool]string{true: "on", false: "off"}[c.Idempotent])
+	b, _ := json.Marshal(c) // chỉ có chuỗi và bool nên không thể lỗi
+	h.Set(header, string(b))
 }
 
-// FromHeader báo lỗi khi thiếu công tắc thay vì tự chọn mặc định:
+// FromHeader báo lỗi khi thiếu cấu hình thay vì tự chọn mặc định:
 // một mặc định âm thầm sẽ làm bảng trước/sau sai mà không ai biết.
 func FromHeader(h http.Header) (Config, error) {
-	c := Config{ID: h.Get(headerID), Idempotent: h.Get(headerIdempotent) == "on"}
-	if c.ID == "" {
-		return c, errors.New("thiếu header " + headerID)
+	var c Config
+	if err := json.Unmarshal([]byte(h.Get(header)), &c); err != nil {
+		return c, fmt.Errorf("header %s thiếu hoặc sai: %w", header, err)
 	}
-	if v := h.Get(headerIdempotent); v != "on" && v != "off" {
-		return c, errors.New("header " + headerIdempotent + " phải là on hoặc off")
+	if c.ID == "" {
+		return c, fmt.Errorf("header %s thiếu id", header)
 	}
 	return c, nil
 }

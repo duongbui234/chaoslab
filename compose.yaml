@@ -43,6 +43,29 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
 
+  nats:
+    image: nats:2.15.4-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8222/healthz"]
+
+  # Lab giết tiến trình worker thật. Không dùng "restart: always" để dựng nó dậy: Docker chờ
+  # lâu gấp đôi sau mỗi lần chết liên tiếp, nên lab chạy càng nhiều sẽ càng chậm.
+  worker:
+    <<: *app
+    init: true
+    entrypoint: ["sh", "-c", "while :; do chaoslab worker; sleep 0.2; done"]
+    command: []
+    environment:
+      <<: *env
+      PAYMENT_URL: http://fakepay:8080/charges
+      NATS_URL: nats://nats:4222
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      nats: { condition: service_healthy }
+      fakepay: { condition: service_healthy }
+
   # Nằm giữa order và fakepay. Mọi lỗi mạng của lab được tiêm ở đây.
   toxiproxy:
     image: ghcr.io/shopify/toxiproxy:2.13.0
@@ -60,11 +83,13 @@ services:
     environment:
       <<: *env
       PAYMENT_URL: http://toxiproxy:8666/charges
+      NATS_URL: nats://nats:4222
     healthcheck: *healthcheck
     depends_on:
       migrate: { condition: service_completed_successfully }
       fakepay: { condition: service_healthy }
       toxiproxy: { condition: service_healthy }
+      nats: { condition: service_healthy }
 
   web:
     build:
@@ -73,20 +98,22 @@ services:
     command: ["web"]
     environment: &lab-env
       <<: *env
-      ORDER_URL: http://order:8080/orders
+      ORDER_URL: http://order:8080
       TOXIPROXY_URL: http://toxiproxy:8474
     ports: ["127.0.0.1:${CHAOSLAB_PORT:-8080}:8080"]
     healthcheck: *healthcheck
     depends_on:
       order: { condition: service_healthy }
+      worker: { condition: service_started }
 
   lab:
     <<: *app
-    command: ["run", "double-charge"]
+    command: ["run"] # thêm tên lab để chỉ chạy một lab: "run worker-crash"
     environment: *lab-env
     profiles: [lab] # chỉ chạy khi được gọi tên, không chạy theo "up"
     depends_on:
       order: { condition: service_healthy }
+      worker: { condition: service_started }
 
 configs:
   proxies:
