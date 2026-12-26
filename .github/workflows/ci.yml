@@ -20,3 +20,13 @@ jobs:
           cache-dependency-path: go.sum
       - run: go vet ./...
       - run: go test -race -count=20 ./... # runner có sẵn Docker cho PostgreSQL
+
+  # Chạy lab đúng như người dùng chạy: container thật, mạng thật.
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose run --rm --build lab
+      - if: failure()
+        run: docker compose logs

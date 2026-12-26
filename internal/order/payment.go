@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"chaoslab/internal/run"
 	"chaoslab/internal/runlog"
 )
 
@@ -25,19 +26,30 @@ type Payment struct {
 	Log      runlog.Log
 }
 
+// NewPayment dùng cấu hình thật của order service: thử tối đa 3 lần, mỗi lần chờ 300 ms.
+func NewPayment(url string, log runlog.Log) Payment {
+	return Payment{
+		URL:      url,
+		HTTP:     &http.Client{Transport: &http.Transport{}},
+		Timeout:  300 * time.Millisecond,
+		Attempts: 3,
+		Log:      log,
+	}
+}
+
 // Charge trừ tiền cho một đơn. Mọi lần thử dùng chung một key vì chúng là cùng một ý định;
 // tạo key mới cho mỗi lần thử sẽ làm idempotency mất tác dụng.
-func (p Payment) Charge(ctx context.Context, o Order) error {
+func (p Payment) Charge(ctx context.Context, cfg run.Config, o Order) error {
 	body, err := json.Marshal(map[string]any{"order_id": o.ID, "amount": o.Amount})
 	if err != nil {
 		return err
 	}
 	var last error
 	for attempt := 1; attempt <= p.Attempts; attempt++ {
-		if err := p.log(ctx, o, attempt, runlog.AttemptStarted); err != nil {
+		if err := p.log(ctx, cfg, o, attempt, runlog.AttemptStarted); err != nil {
 			return err
 		}
-		last = p.try(ctx, "charge-"+o.ID, body)
+		last = p.try(ctx, cfg, "charge-"+o.ID, body)
 
 		kind := runlog.AttemptSucceeded
 		if errors.Is(last, context.DeadlineExceeded) {
@@ -45,7 +57,7 @@ func (p Payment) Charge(ctx context.Context, o Order) error {
 		} else if last != nil {
 			kind = runlog.AttemptFailed
 		}
-		if err := p.log(ctx, o, attempt, kind); err != nil {
+		if err := p.log(ctx, cfg, o, attempt, kind); err != nil {
 			return err
 		}
 		if last == nil {
@@ -55,7 +67,7 @@ func (p Payment) Charge(ctx context.Context, o Order) error {
 	return fmt.Errorf("%w sau %d lần thử: %w", ErrUnconfirmed, p.Attempts, last)
 }
 
-func (p Payment) try(ctx context.Context, key string, body []byte) error {
+func (p Payment) try(ctx context.Context, cfg run.Config, key string, body []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL, bytes.NewReader(body))
@@ -64,6 +76,7 @@ func (p Payment) try(ctx context.Context, key string, body []byte) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", key)
+	cfg.SetHeader(req.Header)
 	res, err := p.HTTP.Do(req)
 	if err != nil {
 		return err
@@ -75,6 +88,6 @@ func (p Payment) try(ctx context.Context, key string, body []byte) error {
 	return nil
 }
 
-func (p Payment) log(ctx context.Context, o Order, attempt int, kind string) error {
-	return p.Log.Append(ctx, runlog.Event{Service: "order", OrderID: o.ID, Attempt: attempt, Kind: kind})
+func (p Payment) log(ctx context.Context, cfg run.Config, o Order, attempt int, kind string) error {
+	return p.Log.Append(ctx, runlog.Event{RunID: cfg.ID, Service: "order", OrderID: o.ID, Attempt: attempt, Kind: kind})
 }

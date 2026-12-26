@@ -13,7 +13,7 @@ import (
 
 // Result là bằng chứng đọc từ database sau khi hệ thống đã lắng xuống.
 type Result struct {
-	Name        string
+	Case        Case
 	RunID       string
 	Requests    int   // số request fakepay nhận được: cho biết lỗi có thật sự xảy ra không
 	Charges     int   // số lần khách bị trừ tiền
@@ -28,10 +28,25 @@ func (r Result) OK() bool {
 	return r.Charges <= 1 && (r.OrderStatus != "paid" || r.Charges == 1)
 }
 
+// AsExpected báo lỗi khi lab không cho ra kết quả mà nó hứa. Khác với OK: ca idempotency tắt
+// phải ra sổ sách sai, và nếu một ngày nó tự nhiên đúng thì chính lab đang hỏng.
+func (r Result) AsExpected() error {
+	want := r.Case.Want
+	// Kiểm tra số request trước: "chỉ trừ một lần" cũng đúng khi lỗi chưa hề xảy ra.
+	if r.Requests != want.Requests {
+		return fmt.Errorf("ca %q: lỗi không xảy ra như dự kiến: requests = %d, muốn %d", r.Case.Name, r.Requests, want.Requests)
+	}
+	if r.Charges != want.Charges || r.OrderStatus != want.OrderStatus {
+		return fmt.Errorf("ca %q: charges = %d, status = %s; muốn %d, %s",
+			r.Case.Name, r.Charges, r.OrderStatus, want.Charges, want.OrderStatus)
+	}
+	return nil
+}
+
 // check đọc thẳng các bảng, cố ý không gọi code của order hay fakepay:
 // nếu dùng lại code đó thì lỗi trong service cũng thành lỗi trong bộ kiểm tra.
-func check(ctx context.Context, pool *pgxpool.Pool, name, runID string) (Result, error) {
-	r := Result{Name: name, RunID: runID}
+func check(ctx context.Context, pool *pgxpool.Pool, c Case, runID string) (Result, error) {
+	r := Result{Case: c, RunID: runID}
 	err := pool.QueryRow(ctx, `
 		SELECT o.amount, o.status,
 		       (SELECT count(*) FROM ledger l WHERE l.run_id = o.run_id AND l.order_id = o.id),
@@ -42,35 +57,39 @@ func check(ctx context.Context, pool *pgxpool.Pool, name, runID string) (Result,
 	if err != nil {
 		return r, err
 	}
-	r.Events, err = runlog.Postgres{Pool: pool, RunID: runID}.List(ctx)
+	r.Events, err = runlog.Postgres{Pool: pool}.List(ctx, runID)
 	return r, err
 }
 
-// WriteTable in bảng so sánh các lần chạy.
-func WriteTable(w io.Writer, results []Result) error {
+// WriteReport in bảng so sánh các ca, rồi timeline của ca đầu tiên có sổ sách sai.
+func WriteReport(w io.Writer, results []Result) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(tw, "Ca\tRequest\tLần trừ tiền\tĐã trừ / phải trừ\tTrạng thái đơn\tKết luận")
+	fmt.Fprintln(tw, "Ca\tRequest\tLần trừ tiền\tĐã trừ / phải trừ\tTrạng thái đơn\tSổ sách")
 	for _, r := range results {
 		verdict := "đúng"
 		if !r.OK() {
 			verdict = "SAI"
 		}
 		fmt.Fprintf(tw, "%s\t%d\t%d\t%d / %d\t%s\t%s\n",
-			r.Name, r.Requests, r.Charges, r.Charged, r.Amount, r.OrderStatus, verdict)
+			r.Case.Name, r.Requests, r.Charges, r.Charged, r.Amount, r.OrderStatus, verdict)
+	}
+	for _, r := range results {
+		if !r.OK() {
+			fmt.Fprintf(tw, "\nTimeline của ca %q:\n", r.Case.Name)
+			writeTimeline(tw, r.Events)
+			break
+		}
 	}
 	return tw.Flush()
 }
 
-// WriteTimeline in các sự kiện của một lần chạy, thời gian tính từ sự kiện đầu tiên.
-func WriteTimeline(w io.Writer, r Result) error {
-	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-	for _, e := range r.Events {
+// writeTimeline in các sự kiện, thời gian tính từ sự kiện đầu tiên.
+func writeTimeline(w io.Writer, events []runlog.Event) {
+	for _, e := range events {
 		attempt := ""
 		if e.Attempt > 0 {
 			attempt = fmt.Sprintf("lần %d", e.Attempt)
 		}
-		fmt.Fprintf(tw, "+%dms\t%s\t%s\t%s\n",
-			e.At.Sub(r.Events[0].At).Milliseconds(), e.Service, e.Kind, attempt)
+		fmt.Fprintf(w, "+%dms\t%s\t%s\t%s\n", e.At.Sub(events[0].At).Milliseconds(), e.Service, e.Kind, attempt)
 	}
-	return tw.Flush()
 }

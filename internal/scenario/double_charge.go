@@ -1,73 +1,145 @@
 // Package scenario chạy một lab từ đầu đến cuối và trả về bằng chứng.
-// Test và (từ tuần 2) CLI dùng chung các hàm ở đây.
+// Test và CLI dùng chung các hàm ở đây; chỉ khác nhau ở Env.
 package scenario
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
-	"net"
+	"fmt"
+	"io"
 	"net/http"
 	"time"
 
+	toxiproxy "github.com/Shopify/toxiproxy/v2/client"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"chaoslab/internal/fakepay"
 	"chaoslab/internal/order"
+	"chaoslab/internal/run"
 	"chaoslab/internal/runlog"
 )
 
-// Config là toàn bộ những gì được phép khác nhau giữa hai lần chạy.
-type Config struct {
-	Name          string
-	Idempotent    bool
-	ResponseDelay time.Duration
+// PaymentProxy là tên proxy nằm trên đường từ order tới fakepay.
+const PaymentProxy = "order_to_fakepay"
+
+// Env là hệ thống mà lab chạy trên đó.
+type Env struct {
+	Pool      *pgxpool.Pool
+	OrderURL  string
+	Toxiproxy *toxiproxy.Client
 }
 
-const (
-	attemptTimeout = 300 * time.Millisecond
-	maxAttempts    = 3
-)
+// Case là một lần chạy: có lỗi hay không, pattern bật hay tắt, và kết quả phải thấy.
+type Case struct {
+	Name         string
+	LateResponse bool
+	Idempotent   bool
+	Want         Want
+}
+
+type Want struct {
+	Requests, Charges int
+	OrderStatus       string
+}
+
+var DoubleChargeCases = []Case{
+	{
+		Name: "đối chứng: không có lỗi",
+		Want: Want{Requests: 1, Charges: 1, OrderStatus: order.StatusPaid},
+	},
+	{
+		Name: "trả lời trễ, idempotency tắt", LateResponse: true,
+		Want: Want{Requests: 3, Charges: 3, OrderStatus: order.StatusPaymentUnknown},
+	},
+	{
+		Name: "trả lời trễ, idempotency bật", LateResponse: true, Idempotent: true,
+		Want: Want{Requests: 3, Charges: 1, OrderStatus: order.StatusPaymentUnknown},
+	},
+}
 
 // DoubleCharge đặt đúng một đơn hàng rồi kiểm tra khách bị trừ tiền mấy lần.
-func DoubleCharge(ctx context.Context, pool *pgxpool.Pool, cfg Config) (Result, error) {
-	runID := rand.Text()
-	log := runlog.Postgres{Pool: pool, RunID: runID}
+// Lỗi tác động lên cả proxy, nên không được chạy hai lần cùng lúc trên một Env.
+func DoubleCharge(ctx context.Context, env Env, c Case) (res Result, err error) {
+	cfg := run.Config{ID: rand.Text(), Idempotent: c.Idempotent}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// Lần chạy trước có thể đã bị ngắt giữa chừng và để lại lỗi trên proxy.
+	if err := env.Toxiproxy.ResetState(); err != nil {
+		return res, fmt.Errorf("reset toxiproxy: %w", err)
+	}
+	if c.LateResponse {
+		defer func() { err = errors.Join(err, env.Toxiproxy.ResetState()) }()
+		if err := env.delayPaymentResponse(ctx, cfg); err != nil {
+			return res, err
+		}
+	}
+	if err := env.placeOrder(ctx, cfg, order.Order{ID: "o-1", Amount: 250_000}); err != nil {
+		return res, err
+	}
+	if err := waitSettled(ctx, env.Pool, cfg.ID); err != nil {
+		return res, err
+	}
+	return check(ctx, env.Pool, c, cfg.ID)
+}
+
+// delayPaymentResponse làm trễ chiều downstream (fakepay về order): request vẫn tới nơi
+// và tiền vẫn bị trừ ngay, chỉ có câu trả lời là tới muộn hơn timeout của order.
+func (e Env) delayPaymentResponse(ctx context.Context, cfg run.Config) error {
+	_, err := e.Toxiproxy.AddToxic(&toxiproxy.ToxicOptions{
+		ProxyName: PaymentProxy, ToxicType: "latency", Stream: "downstream", Toxicity: 1,
+		Attributes: toxiproxy.Attributes{"latency": 5000},
+	})
 	if err != nil {
-		return Result{}, err
+		return fmt.Errorf("tiêm lỗi: %w", err)
 	}
-	srv := &http.Server{Handler: &fakepay.Server{
-		Ledger:        fakepay.PostgresLedger{Pool: pool, RunID: runID},
-		Log:           log,
-		Idempotent:    cfg.Idempotent,
-		ResponseDelay: cfg.ResponseDelay,
-	}}
-	defer srv.Close()
-	go srv.Serve(ln)
+	return runlog.Postgres{Pool: e.Pool}.Append(ctx, runlog.Event{RunID: cfg.ID, Service: "lab", Kind: runlog.FaultInjected})
+}
 
-	orders := order.Service{
-		Pool:  pool,
-		RunID: runID,
-		Log:   log,
-		Payment: order.Payment{
-			URL:      "http://" + ln.Addr().String(),
-			HTTP:     &http.Client{Transport: &http.Transport{}},
-			Timeout:  attemptTimeout,
-			Attempts: maxAttempts,
-			Log:      log,
-		},
+func (e Env) placeOrder(ctx context.Context, cfg run.Config, o order.Order) error {
+	body, err := json.Marshal(o)
+	if err != nil {
+		return err
 	}
-	err = orders.Place(ctx, order.Order{ID: "o-1", Amount: 250_000})
-	if err != nil && !errors.Is(err, order.ErrUnconfirmed) {
-		return Result{}, err
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.OrderURL, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
+	cfg.SetHeader(req.Header)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusAccepted {
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 1024))
+		return fmt.Errorf("order service trả về %s: %s", res.Status, bytes.TrimSpace(msg))
+	}
+	return nil
+}
 
-	// Client đã bỏ cuộc nhưng fakepay có thể vẫn đang xử lý. Shutdown đợi mọi request
-	// kết thúc, nên sau dòng này sổ không thể thay đổi nữa và đếm mới có nghĩa.
-	if err := srv.Shutdown(ctx); err != nil {
-		return Result{}, err
+// waitSettled đợi fakepay xử lý xong mọi lần thử mà order đã gửi. Order bỏ cuộc không có
+// nghĩa là fakepay đã xong; đếm sổ quá sớm có thể bỏ sót một lần trừ tiền.
+func waitSettled(ctx context.Context, pool *pgxpool.Pool, runID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		var sent, handled int
+		err := pool.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE kind = $2), count(*) FILTER (WHERE kind IN ($3, $4))
+			FROM run_events WHERE run_id = $1`,
+			runID, runlog.AttemptStarted, runlog.ChargeCreated, runlog.ChargeReplayed).
+			Scan(&sent, &handled)
+		if err != nil {
+			return fmt.Errorf("đợi hệ thống lắng xuống: %w", err)
+		}
+		if handled == sent {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("hệ thống không lắng xuống: order gửi %d lần, fakepay mới xử lý %d: %w", sent, handled, ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	return check(ctx, pool, cfg.Name, runID)
 }
