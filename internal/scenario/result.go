@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -25,7 +26,8 @@ type Result struct {
 	OrderStatus string         `json:"orderStatus"`
 	Ledger      []LedgerRow    `json:"ledger"`
 	Events      []runlog.Event `json:"events"`
-	TraceID     string         `json:"traceId,omitempty"` // rỗng nếu không bật tracing
+	TraceID     string         `json:"-"`                  // rỗng nếu không bật tracing
+	TraceURL    string         `json:"traceUrl,omitempty"` // do web điền, vì chỉ nó biết địa chỉ Jaeger
 }
 
 // LedgerRow là một dòng trong sổ của fakepay. Key rỗng khi idempotency tắt.
@@ -39,6 +41,21 @@ type LedgerRow struct {
 // và không đơn nào còn nằm ở "pending" khi hệ thống đã lắng xuống.
 func (r Result) OK() bool {
 	return r.Charges <= 1 && (r.OrderStatus != "paid" || r.Charges == 1) && r.OrderStatus != "pending"
+}
+
+// MarshalJSON thêm kết luận của bộ kiểm tra, để giao diện không phải tự tính lại.
+func (r Result) MarshalJSON() ([]byte, error) {
+	type plain Result
+	return json.Marshal(struct {
+		plain
+		OK bool `json:"ok"`
+	}{plain(r), r.OK()})
+}
+
+// Recording là kết quả của mọi ca trong mọi lab, để trang tĩnh phát lại mà không cần hệ thống.
+type Recording struct {
+	RecordedAt time.Time                    `json:"recordedAt"`
+	Runs       map[string]map[string]Result `json:"runs"` // ID của lab, rồi ID của ca
 }
 
 // AsExpected báo lỗi khi lab không cho ra kết quả mà nó hứa. Khác với OK: ca idempotency tắt

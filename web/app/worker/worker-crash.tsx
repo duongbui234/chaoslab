@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import Bench from "../bench";
 import { Compare, source, Trial, Why } from "../parts";
-import { eventsUntil, fakepayView, type Bar, type Run, type Tone, type View } from "../run";
+import { basePath, eventsUntil, fakepayView, recorded, type Bar, type Run, type Tone, type View } from "../run";
 import { useLab } from "../use-lab";
 
 function view(run: Run | undefined, now: number): View {
@@ -169,15 +169,24 @@ export default function WorkerCrash() {
                 nằm trong database của bạn, như trừ kho hay cộng điểm; key bảo vệ những gì nằm ở bên ngoài.
               </p>
             )}
-            {none?.traceUrl && (
+            {(none?.traceUrl || recorded) && (
               <details>
                 <summary>Trace trong Jaeger có thấy worker chết không?</summary>
                 <p>
-                  Không. Một span chỉ được gửi đi khi đã kết thúc, mà worker chết giữa chừng. Mở{" "}
-                  <a href={none.traceUrl} target="_blank" rel="noreferrer">trace của ca không bảo vệ</a>: lần trừ tiền đầu
-                  tiên vẫn ở đó, nhưng mồ côi, không biết ai đã gọi. Vì vậy lab có nhật ký riêng, ghi xong mới làm việc, và
-                  timeline bên cạnh được vẽ từ nhật ký đó.
+                  Không. Một span chỉ được gửi đi khi đã kết thúc, mà worker chết giữa chừng. Nhìn vào{" "}
+                  {none?.traceUrl
+                    ? <a href={none.traceUrl} target="_blank" rel="noreferrer">trace của ca không bảo vệ</a>
+                    : "trace của ca không bảo vệ"}
+                  : lần trừ tiền đầu tiên vẫn ở đó, nhưng mồ côi, không biết ai đã gọi. Vì vậy lab có nhật ký riêng, ghi xong
+                  mới làm việc, và timeline bên cạnh được vẽ từ nhật ký đó.
                 </p>
+                {recorded && <p>Dòng cuối trong ảnh là lần trừ tiền đầu tiên, đứng riêng, không nối với worker nào.</p>}
+                {recorded && (
+                  <a href={`${basePath}/worker-crash-trace.png`}>
+                    <img src={`${basePath}/worker-crash-trace.png`} width={1520} height={664}
+                      alt="Trace trong Jaeger, được đánh dấu Incomplete. Span POST /charges đầu tiên của fakepay đứng riêng, không có span worker nào gọi nó." />
+                  </a>
+                )}
               </details>
             )}
             <p className="next">Lab tiếp theo: <Link href="/lost-message/">đơn hàng bị bỏ quên</Link></p>

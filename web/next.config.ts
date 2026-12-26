@@ -10,5 +10,9 @@ export default function config(phase: string): NextConfig {
       rewrites: async () => [{ source: "/api/:path*", destination: "http://127.0.0.1:8080/api/:path*" }],
     };
   }
-  return { output: "export", trailingSlash: true }; // /worker/ thành worker/index.html
+  return {
+    output: "export",
+    trailingSlash: true, // /worker/ thành worker/index.html
+    basePath: process.env.NEXT_PUBLIC_BASE_PATH || undefined, // GitHub Pages đặt trang dưới /<tên repo>
+  };
 }

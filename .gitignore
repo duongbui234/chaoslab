@@ -17,3 +17,6 @@ node_modules/
 *.tsbuildinfo
 # next dev tự sinh
 /web/AGENTS.md
+# bản ghi do "chaoslab record" tạo ra lúc triển khai
+/web/public/runs.json
+/web/.site/

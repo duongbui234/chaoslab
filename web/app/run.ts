@@ -25,7 +25,24 @@ export const eventsUntil = (run: Run | undefined, now: number) =>
 
 export const money = (dong: number) => `${dong.toLocaleString("vi-VN")}đ`;
 
+// Bản tĩnh trên GitHub Pages không có hệ thống nào phía sau. Nó phát lại các lần chạy thật đã
+// ghi sẵn bằng lệnh "chaoslab record". Hai biến này được chốt lúc build; xem pages.yml.
+export const recorded = process.env.NEXT_PUBLIC_RECORDED === "1";
+export const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+
+type Recording = { recordedAt: string; runs: Record<string, Record<string, Run>> };
+let recording: Promise<Recording> | undefined;
+
+export function loadRecording(): Promise<Recording> {
+  recording ??= fetch(`${basePath}/runs.json`).then((res) => {
+    if (!res.ok) throw new Error(`Không tải được bản ghi (${res.status}). Tải lại trang để thử lại.`);
+    return res.json();
+  });
+  return recording;
+}
+
 export async function startRun(lab: string, id: string): Promise<Run> {
+  if (recorded) return (await loadRecording()).runs[lab][id];
   let res: Response;
   try {
     res = await fetch("/api/runs", {

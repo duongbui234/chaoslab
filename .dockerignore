@@ -11,3 +11,7 @@ web/out
 web/e2e
 web/playwright.config.ts
 web/test-results
+web/public/runs.json
+web/.site
+web/e2e-recorded
+web/playwright.recorded.config.ts

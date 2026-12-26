@@ -4,6 +4,8 @@ Một lab gây lỗi có chủ đích trên hệ thống đặt hàng, rồi ki�
 
 > ChaosLab là tên tạm.
 
+**[Xem thử ngay trên trình duyệt](https://duongbui234.github.io/chaoslab/)**, không cần cài gì. Đó là bản phát lại các lần chạy thật; muốn tự tay giết tiến trình thì chạy lab bằng Docker ở bên dưới.
+
 ![Đoán một lần, chạy lab và thấy khách bị trừ tiền ba lần; bật idempotency thì chỉ còn một lần](docs/lab.gif)
 
 ## Chạy lab
@@ -76,6 +78,15 @@ Trên trang web, mỗi lần chạy có link "Xem trace" mở Jaeger ở <http:/
 
 Trace không thấy được cái chết. Span chỉ được gửi đi khi đã kết thúc, nên với worker bị giết ở lab 2, Jaeger chỉ còn lại một lần gọi Fakepay mồ côi, không rõ ai đã gọi. Vì vậy các tiến trình tự ghi nhật ký vào bảng `run_events`, ghi xong mới làm việc, và mọi timeline cùng kết luận đều đọc từ đó.
 
+## Trang phát lại
+
+Hệ thống thật cần Docker nên không đưa lên mạng được. Thay vào đó, mỗi lần `main` thay đổi, GitHub Actions chạy cả ba lab, ghi kết quả bằng `chaoslab record`, rồi dựng thành trang tĩnh trên GitHub Pages. Nếu có ca nào ra kết quả khác dự kiến thì không có bản ghi và trang giữ nguyên bản cũ.
+
+```sh
+docker compose run --rm -T lab record > web/public/runs.json
+cd web && npm ci && npm run build:recorded && npm run e2e:recorded
+```
+
 ## Các thành phần
 
 ```text
@@ -102,7 +113,7 @@ Một lần chạy chỉ dài một, hai giây. Vì vậy trang web chạy lab x
 | Thư mục | Vai trò |
 |---|---|
 | `web` | Giao diện: Next.js, React Flow |
-| `cmd/chaoslab` | Các lệnh `run`, `web`, `order`, `relay`, `worker`, `fakepay`, `migrate` |
+| `cmd/chaoslab` | Các lệnh `run`, `record`, `web`, `order`, `relay`, `worker`, `fakepay`, `migrate` |
 | `internal/web` | API chạy lab và phục vụ giao diện |
 | `internal/order` | Nhận đơn, gọi cổng thanh toán, thử lại; hàng đợi, outbox, relay, worker, inbox và các điểm chết |
 | `internal/fakepay` | Cổng thanh toán giả và sổ tiền; không chứa code tạo lỗi |
@@ -147,7 +158,7 @@ Test Go chạy đúng ba lab ở trên. Toxiproxy và NATS được nhúng trong
 - [x] Lab outbox: đơn kẹt mãi vì mất message
 - [x] Trace OpenTelemetry, xem bằng Jaeger
 - [ ] Lab retry storm và circuit breaker
-- [ ] Trang tĩnh phát lại các lần chạy đã ghi, để xem không cần Docker
+- [x] Trang tĩnh phát lại các lần chạy đã ghi, để xem không cần Docker
 
 ## Không làm trong 12 tuần đầu
 

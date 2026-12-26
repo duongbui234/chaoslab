@@ -1,4 +1,4 @@
-import { lengthOf, money, msOf, type Run, type View } from "./run";
+import { lengthOf, money, msOf, recorded, type Run, type View } from "./run";
 import Timeline from "./timeline";
 import Topology from "./topology";
 import type { LabState } from "./use-lab";
@@ -16,7 +16,7 @@ export default function Bench({ lab, view, names, tail }: { lab: LabState; view:
         </div>
         {run && (
           <p>
-            {playing ? `Đang phát chậm ${lab.slowdown} lần. ` : ""}Lần chạy thật dài {lengthOf(run)} ms.{" "}
+            {playing ? `Đang phát chậm ${lab.slowdown} lần. ` : ""}{recorded ? "Bản ghi" : "Lần chạy thật"} dài {lengthOf(run)} ms.{" "}
             <button className="plain" onClick={() => (playing ? lab.finish(shown) : lab.replay(shown))}>
               {playing ? "Tới cuối" : "Phát lại"}
             </button>
