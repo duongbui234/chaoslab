@@ -1,0 +1,9 @@
+# Go
+*.test
+*.out
+/bin/
+
+# Cấu hình và bí mật trên máy
+.env
+.env.*
+!.env.example
