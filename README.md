@@ -83,7 +83,7 @@ Trace không thấy được cái chết. Span chỉ được gửi đi khi đã
 Hệ thống thật cần Docker nên không đưa lên mạng được. Thay vào đó, mỗi lần `main` thay đổi, GitHub Actions chạy cả ba lab, ghi kết quả bằng `chaoslab record`, rồi dựng thành trang tĩnh trên GitHub Pages. Nếu có ca nào ra kết quả khác dự kiến thì không có bản ghi và trang giữ nguyên bản cũ.
 
 ```sh
-docker compose run --rm -T lab record > web/public/runs.json
+docker compose --progress quiet run --rm -T --build lab record > web/public/runs.json
 cd web && npm ci && npm run build:recorded && npm run e2e:recorded
 ```
 

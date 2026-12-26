@@ -20,9 +20,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Ghi lại các lần chạy
+        # Thiếu "--progress quiet" thì log build cũng ra stdout và lẫn vào file JSON.
         run: |
-          docker compose build --quiet lab
-          docker compose run --rm -T lab record > web/public/runs.json
+          docker compose --progress quiet run --rm -T --build lab record > web/public/runs.json
+          jq -e '.runs | length > 0' web/public/runs.json
       - uses: actions/setup-node@v7
         with:
           node-version: 24
