@@ -2,48 +2,46 @@ package chaoslab
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"chaoslab/internal/fakepay"
+	"chaoslab/internal/order"
+	"chaoslab/internal/runlog"
 )
 
-// fakepay là cổng thanh toán giả: trừ tiền trước, trả lời sau.
-type fakepay struct {
-	mu                sync.Mutex
-	idempotent        bool          // công tắc bật/tắt pattern
-	delay             time.Duration // lỗi được tiêm: trả lời trễ
-	seen              map[string]bool
-	requests, charges int
+// Bài test ngày 1, giờ chạy trên code thật của order và fakepay. Sổ và nhật ký nằm trong
+// bộ nhớ và đồng hồ là giả, nên nó không cần Docker và xong gần như tức thì.
+// Bản chạy trên PostgreSQL ở internal/scenario.
+
+type memory struct {
+	mu       sync.Mutex
+	keys     map[string]bool
+	charges  int
+	requests int
 }
 
-func (p *fakepay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	key := r.Header.Get("Idempotency-Key")
-	p.mu.Lock()
-	p.requests++
-	if !p.idempotent || !p.seen[key] {
-		p.seen[key] = true
-		p.charges++ // tiền đã bị trừ
+func (m *memory) Record(_ context.Context, key string, _ fakepay.Charge) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if key != "" && m.keys[key] {
+		return false, nil
 	}
-	p.mu.Unlock()
-	time.Sleep(p.delay)
+	m.keys[key] = true
+	m.charges++
+	return true, nil
 }
 
-// pay gọi tối đa 3 lần, mỗi lần chờ 2 giây, dùng chung một key cho cả đơn.
-func pay(c *http.Client, url, order string) {
-	for range 3 {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		req, _ := http.NewRequestWithContext(ctx, "POST", url, nil)
-		req.Header.Set("Idempotency-Key", "charge-"+order)
-		res, err := c.Do(req)
-		cancel()
-		if err == nil {
-			res.Body.Close()
-			return
-		}
+func (m *memory) Append(_ context.Context, e runlog.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e.Kind == runlog.RequestReceived {
+		m.requests++
 	}
+	return nil
 }
 
 func TestDoubleCharge(t *testing.T) {
@@ -59,16 +57,22 @@ func TestDoubleCharge(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) { // đồng hồ giả, không phải chờ thật
-				p := &fakepay{idempotent: tc.idempotent, delay: tc.delay, seen: map[string]bool{}}
-				srv := httptest.NewTestServer(t, p)
-				pay(srv.Client(), srv.URL, "o-1")
+				m := &memory{keys: map[string]bool{}}
+				srv := httptest.NewTestServer(t, &fakepay.Server{
+					Ledger: m, Log: m, Idempotent: tc.idempotent, ResponseDelay: tc.delay,
+				})
+				pay := order.Payment{URL: srv.URL, HTTP: srv.Client(), Timeout: 2 * time.Second, Attempts: 3, Log: m}
+				err := pay.Charge(t.Context(), order.Order{ID: "o-1", Amount: 250_000})
 				synctest.Sleep(time.Minute) // đợi mọi request kết thúc rồi mới đếm
 
-				p.mu.Lock()
-				defer p.mu.Unlock()
-				if p.requests != tc.wantRequests || p.charges != tc.wantCharges {
+				if (err == nil) != (tc.delay == 0) {
+					t.Fatalf("err = %v", err)
+				}
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if m.requests != tc.wantRequests || m.charges != tc.wantCharges {
 					t.Fatalf("requests = %d, charges = %d; muốn %d và %d",
-						p.requests, p.charges, tc.wantRequests, tc.wantCharges)
+						m.requests, m.charges, tc.wantRequests, tc.wantCharges)
 				}
 			})
 		})

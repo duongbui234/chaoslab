@@ -6,27 +6,47 @@ Một lab gây lỗi có chủ đích trên hệ thống đặt hàng, rồi ki�
 
 ## Hiện có gì
 
-Một bài test Go dựng lại lỗi trừ tiền nhiều lần. Cổng thanh toán giả đã trừ tiền nhưng trả lời quá trễ, nên phía gọi tưởng thất bại và thử lại.
+Một lab dựng lại lỗi trừ tiền nhiều lần. Cổng thanh toán giả (`fakepay`) đã trừ tiền nhưng trả lời quá trễ, nên order service tưởng thất bại và thử lại. Order service gọi `fakepay` qua HTTP thật, còn đơn hàng, sổ tiền và nhật ký nằm trong PostgreSQL.
 
-| Ca | Số request | Số lần trừ tiền |
-|---|---|---|
-| Đối chứng: không có lỗi | 1 | 1 |
-| Trả lời trễ, idempotency tắt | 3 | **3** |
-| Trả lời trễ, idempotency bật | 3 | 1 |
+| Ca | Số request | Số lần trừ tiền | Trạng thái đơn |
+|---|---|---|---|
+| Đối chứng: không có lỗi | 1 | 1 | `paid` |
+| Trả lời trễ, idempotency tắt | 3 | **3** | `payment_unknown` |
+| Trả lời trễ, idempotency bật | 3 | 1 | `payment_unknown` |
+| 10 request song song, cùng key | 10 | 1 | |
 
-Mọi thứ đang chạy trong bộ nhớ, chưa có service, database hay giao diện.
+Ở ca thứ ba, idempotency giữ cho khách chỉ bị trừ một lần, nhưng order service vẫn không biết thanh toán đã thành công. Vì vậy đơn dừng ở `payment_unknown` chứ không phải `failed`, và cần một bước đối soát để đi tiếp.
 
 ## Chạy thử
 
-Cần Go 1.21 trở lên; lệnh `go` sẽ tự tải đúng bản ghi trong `go.mod`.
+Cần Docker và Go 1.21 trở lên; lệnh `go` sẽ tự tải đúng bản ghi trong `go.mod`.
 
 ```sh
-go test -race -v .
+go test -race -v ./internal/scenario   # chạy lab, in bảng trước/sau và timeline
+go test -race ./...                    # mọi test
+go test -race -short ./...             # chỉ phần không cần Docker
 ```
+
+## Cấu trúc
+
+| Thư mục | Vai trò |
+|---|---|
+| `internal/order` | Nhận đơn, gọi cổng thanh toán, timeout và thử lại |
+| `internal/fakepay` | Cổng thanh toán giả: sổ tiền, công tắc idempotency, lỗi trả lời trễ |
+| `internal/runlog` | Nhật ký sự kiện của mỗi lần chạy |
+| `internal/scenario` | Chạy lab từ đầu đến cuối và kiểm tra sổ sách |
+| `internal/db` | Schema và migration |
+
+## Giới hạn đã biết
+
+- Order và fakepay còn chạy chung một tiến trình; tách container ở bước tiếp theo.
+- Thử lại ngay lập tức, chưa có backoff và jitter.
+- Fakepay chưa từ chối khi cùng một key được dùng lại với số tiền khác.
+- Chưa có đối soát cho đơn `payment_unknown`.
 
 ## Bước tiếp theo
 
-- [ ] Chạy lại đúng ba ca này trên PostgreSQL, thêm ca 10 request song song cùng key
+- [x] Chạy lại ba ca trên PostgreSQL, thêm ca 10 request song song cùng key
 - [ ] Docker Compose và một lệnh chạy lab
 - [ ] Trang web: đoán kết quả, chạy, xem timeline, bật pattern, so sánh
 

@@ -17,6 +17,6 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod # dùng đúng bản ở dòng "toolchain"
-          cache-dependency-path: go.mod # chưa có go.sum vì chưa dùng thư viện ngoài
+          cache-dependency-path: go.sum
       - run: go vet ./...
-      - run: go test -race -count=20 ./...
+      - run: go test -race -count=20 ./... # runner có sẵn Docker cho PostgreSQL
