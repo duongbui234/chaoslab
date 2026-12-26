@@ -14,6 +14,7 @@ import (
 	"time"
 
 	toxiproxy "github.com/Shopify/toxiproxy/v2/client"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"chaoslab/internal/order"
@@ -33,10 +34,11 @@ type Env struct {
 
 // Case là một lần chạy: có lỗi hay không, pattern bật hay tắt, và kết quả phải thấy.
 type Case struct {
-	Name         string
-	LateResponse bool
-	Idempotent   bool
-	Want         Want
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	LateResponse bool   `json:"lateResponse"`
+	Idempotent   bool   `json:"idempotent"`
+	Want         Want   `json:"-"`
 }
 
 type Want struct {
@@ -46,21 +48,39 @@ type Want struct {
 
 var DoubleChargeCases = []Case{
 	{
-		Name: "đối chứng: không có lỗi",
+		ID: "control", Name: "đối chứng: không có lỗi",
 		Want: Want{Requests: 1, Charges: 1, OrderStatus: order.StatusPaid},
 	},
 	{
-		Name: "trả lời trễ, idempotency tắt", LateResponse: true,
+		ID: "off", Name: "trả lời trễ, idempotency tắt", LateResponse: true,
 		Want: Want{Requests: 3, Charges: 3, OrderStatus: order.StatusPaymentUnknown},
 	},
 	{
-		Name: "trả lời trễ, idempotency bật", LateResponse: true, Idempotent: true,
+		ID: "on", Name: "trả lời trễ, idempotency bật", LateResponse: true, Idempotent: true,
 		Want: Want{Requests: 3, Charges: 1, OrderStatus: order.StatusPaymentUnknown},
 	},
 }
 
+// Exclusive đợi tới lượt rồi mới chạy fn. Lỗi được tiêm lên proxy dùng chung, nên hai lần
+// chạy cùng lúc (hai tab trình duyệt, hoặc web và CLI) sẽ làm hỏng kết quả của nhau.
+//
+// Khóa nằm trên một kết nối riêng, không lấy từ pool: nếu những người đang đợi chiếm hết
+// pool thì người đang giữ khóa không còn kết nối để làm việc, và tất cả đứng im.
+// Khóa tự nhả khi kết nối đóng, kể cả lúc tiến trình bị giết.
+func Exclusive(ctx context.Context, pool *pgxpool.Pool, fn func() error) error {
+	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext('chaoslab'))`); err != nil {
+		return err
+	}
+	return fn()
+}
+
 // DoubleCharge đặt đúng một đơn hàng rồi kiểm tra khách bị trừ tiền mấy lần.
-// Lỗi tác động lên cả proxy, nên không được chạy hai lần cùng lúc trên một Env.
+// Lỗi tác động lên cả proxy, nên khi Env được dùng chung thì phải gọi bên trong Exclusive.
 func DoubleCharge(ctx context.Context, env Env, c Case) (res Result, err error) {
 	cfg := run.Config{ID: rand.Text(), Idempotent: c.Idempotent}
 

@@ -32,13 +32,13 @@ const (
 )
 
 type Event struct {
-	Seq     int64
-	RunID   string
-	At      time.Time
-	Service string
-	OrderID string // rỗng nếu là sự kiện của cả lần chạy
-	Attempt int    // 0 nếu sự kiện không thuộc lần thử nào
-	Kind    string
+	Seq     int64     `json:"seq"`
+	RunID   string    `json:"-"`
+	At      time.Time `json:"at"`
+	Service string    `json:"service"`
+	OrderID string    `json:"orderId,omitempty"` // rỗng nếu là sự kiện của cả lần chạy
+	Attempt int       `json:"attempt,omitempty"` // 0 nếu sự kiện không thuộc lần thử nào
+	Kind    string    `json:"kind"`
 }
 
 type Log interface {

@@ -1,11 +1,14 @@
-# Chạy lab: docker compose run --rm --build lab
+# Giao diện web:  docker compose up --build         rồi mở http://localhost:8080
+# Trong terminal: docker compose run --rm --build lab
 #
-# Không service nào mở cổng ra máy: API của Toxiproxy không có xác thực,
-# và lab chạy bên trong mạng Compose nên không cần.
+# Chỉ web mở cổng ra máy, và chỉ ở localhost. API của Toxiproxy không có xác thực
+# nên không bao giờ được mở ra ngoài mạng Compose.
 name: chaoslab
 
 x-app: &app
-  build: .
+  build:
+    context: .
+    target: app
   environment: &env
     DATABASE_URL: postgres://lab:lab@db:5432/lab
 
@@ -63,13 +66,24 @@ services:
       fakepay: { condition: service_healthy }
       toxiproxy: { condition: service_healthy }
 
-  lab:
-    <<: *app
-    command: ["run", "double-charge"]
-    environment:
+  web:
+    build:
+      context: .
+      target: web
+    command: ["web"]
+    environment: &lab-env
       <<: *env
       ORDER_URL: http://order:8080/orders
       TOXIPROXY_URL: http://toxiproxy:8474
+    ports: ["127.0.0.1:${CHAOSLAB_PORT:-8080}:8080"]
+    healthcheck: *healthcheck
+    depends_on:
+      order: { condition: service_healthy }
+
+  lab:
+    <<: *app
+    command: ["run", "double-charge"]
+    environment: *lab-env
     profiles: [lab] # chỉ chạy khi được gọi tên, không chạy theo "up"
     depends_on:
       order: { condition: service_healthy }
