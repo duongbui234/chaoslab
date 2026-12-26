@@ -159,3 +159,7 @@ Test Go chạy đúng ba lab ở trên. Toxiproxy và NATS được nhúng trong
 - Chỉ chạy được một relay và một worker. Dòng đã gửi trong outbox chưa được dọn.
 
 Những thứ còn thiếu: đối soát cho đơn `payment_unknown`, dead letter queue cho message thất bại quá 5 lần, backoff và jitter khi thử lại, lab về circuit breaker.
+
+## Giấy phép
+
+[MIT](LICENSE)
